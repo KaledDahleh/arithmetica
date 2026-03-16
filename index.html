@@ -1,0 +1,1315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arithmetica</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.23.9/babel.min.js"></script>
+</head>
+<body style="margin:0">
+  <div id="root"></div>
+  <script type="text/babel" data-type="module">
+const { useState, useEffect, useRef, useCallback } = React;
+
+window.storage = {
+  async get(key) {
+    const v = localStorage.getItem(key);
+    return v ? { key, value: v } : null;
+  },
+  async set(key, value) {
+    localStorage.setItem(key, value);
+    return { key, value };
+  },
+  async delete(key) {
+    localStorage.removeItem(key);
+    return { key, deleted: true };
+  },
+  async list(prefix) {
+    const keys = Object.keys(localStorage).filter(k => !prefix || k.startsWith(prefix));
+    return { keys };
+  }
+};
+
+
+// ── Storage ───────────────────────────────────────────────────────────────────
+const HISTORY_KEY = "zmHistory3";
+const SESSIONS_KEY = "zmSessions3";
+async function loadHistory() { try { const r = await window.storage.get(HISTORY_KEY); return r ? JSON.parse(r.value) : {}; } catch { return {}; } }
+async function saveHistory(h) { try { await window.storage.set(HISTORY_KEY, JSON.stringify(h)); } catch {} }
+async function loadSessions() { try { const r = await window.storage.get(SESSIONS_KEY); return r ? JSON.parse(r.value) : []; } catch { return []; } }
+async function saveSessions(ss) { try { await window.storage.set(SESSIONS_KEY, JSON.stringify(ss)); } catch {} }
+
+// ── Bucket classification ─────────────────────────────────────────────────────
+// NOTE (Option A, deferred): consider adding tens-decade tracking for addition
+// (e.g. slowness when crossing 90→100) as an additional signal in the future.
+
+function digitCount(n) { const a = Math.abs(n); return a < 10 ? 1 : a < 100 ? 2 : 3; }
+
+function isNearRound(n) {
+  const a = Math.abs(n);
+  const distTo10  = Math.min(a % 10, 10 - a % 10);
+  const distTo100 = Math.min(a % 100, 100 - a % 100);
+  return distTo10 <= 2 || distTo100 <= 5;
+}
+
+function factorDiff(n) {
+  const a = Math.abs(n);
+  if (a === 2 || a === 5 || a === 10) return "easy";
+  if (a === 3 || a === 4)             return "medium";
+  return "hard";
+}
+
+function classifyProblem(a, op, b) {
+  if (op === "+" || op === "−") {
+    if (isNearRound(a) || isNearRound(b)) return "near-round ±";
+    const carry = op === "+" ? (a % 10) + (b % 10) >= 10 : (a % 10) < (b % 10);
+    const tag = carry ? "carry" : "no carry";
+    const maxD = Math.max(digitCount(a), digitCount(b));
+    const minD = Math.min(digitCount(a), digitCount(b));
+    if (maxD === 1)              return `1d ± 1d, ${tag}`;
+    if (maxD === 2 && minD === 1) return `2d ± 1d, ${tag}`;
+    if (maxD === 2 && minD === 2) return `2d ± 2d, ${tag}`;
+    return `3d ± any, ${tag}`;
+  }
+  if (op === "×" || op === "÷") {
+    const dA = digitCount(a), dB = digitCount(b);
+    const maxD = Math.max(dA, dB), minD = Math.min(dA, dB);
+    if (maxD === 1) {
+      const d = [factorDiff(a), factorDiff(b)];
+      const diff = d.includes("hard") ? "hard" : d.includes("med") ? "med" : "easy";
+      return `1d × 1d, ${diff}`;
+    }
+    if (maxD === 2 && minD === 1) { const s = dA === 1 ? a : b; return `2d × 1d, ${factorDiff(s)}`; }
+    if (maxD === 2 && minD === 2) return "2d × 2d";
+    if (maxD === 3 && minD === 1) { const s = dA === 1 ? a : b; return `3d × 1d, ${factorDiff(s)}`; }
+    return "3d × 2d+";
+  }
+  return "other";
+}
+
+function parseKey(key) {
+  const m = key.match(/^(\d+)\s*([+−×÷])\s*(\d+)$/);
+  return m ? { a: +m[1], op: m[2], b: +m[3] } : null;
+}
+
+// ── Stats helpers ─────────────────────────────────────────────────────────────
+function arrAvg(arr) { return arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 0; }
+function arrMedian(arr) {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function computeAllTimeBuckets(history) {
+  const b = {};
+  for (const [key, data] of Object.entries(history)) {
+    const p = parseKey(key); if (!p) continue;
+    const bk = classifyProblem(p.a, p.op, p.b);
+    if (!b[bk]) b[bk] = [];
+    b[bk].push(...data.times);
+  }
+  return Object.fromEntries(Object.entries(b).map(([bk, t]) => [bk, { median: arrMedian(t), avg: arrAvg(t), count: t.length }]));
+}
+
+function computeSessionBucketStats(solved) {
+  const b = {};
+  for (const s of solved) {
+    if (!b[s.bucket]) b[s.bucket] = [];
+    b[s.bucket].push(s.ms);
+  }
+  return Object.fromEntries(Object.entries(b).map(([bk, t]) => [bk, { avg: arrAvg(t), count: t.length }]));
+}
+
+// ── Problem generation ────────────────────────────────────────────────────────
+function randInt(lo, hi) { return Math.floor(Math.random() * (hi - lo + 1)) + lo; }
+
+function digitRange(d) {
+  if (d === 1) return [1, 9];
+  if (d === 2) return [10, 99];
+  return [100, 999];
+}
+
+function randForDigits(d) {
+  const [lo, hi] = digitRange(d);
+  return randInt(lo, hi);
+}
+
+function makeProblem(a, op, b) {
+  let answer;
+  if (op === "+") answer = a + b;
+  else if (op === "−") answer = a - b;
+  else if (op === "×") answer = a * b;
+  else answer = Math.round(a / b);
+  return { display: `${a} ${op} ${b}`, answer, key: `${a} ${op} ${b}`, a, op, b, bucket: classifyProblem(a, op, b) };
+}
+
+function pickDigit(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+function generateProblem(ops, addDigits, mulDigits) {
+  const op = ops[Math.floor(Math.random() * ops.length)];
+  let a, b;
+  switch (op) {
+    case "+": {
+      a = randForDigits(pickDigit(addDigits[0]));
+      b = randForDigits(pickDigit(addDigits[1]));
+      break;
+    }
+    case "−": {
+      let x = randForDigits(pickDigit(addDigits[0]));
+      let y = randForDigits(pickDigit(addDigits[1]));
+      a = Math.max(x, y); b = Math.min(x, y);
+      break;
+    }
+    case "×": {
+      a = randForDigits(pickDigit(mulDigits[0]));
+      b = randForDigits(pickDigit(mulDigits[1]));
+      break;
+    }
+    case "÷": {
+      b = randForDigits(pickDigit(mulDigits[1]));
+      if (b === 0) b = 1;
+      const ans = randForDigits(pickDigit(mulDigits[0]));
+      a = b * ans;
+      if (a > 999) { a = Math.min(b * Math.floor(999 / b), 999); }
+      break;
+    }
+    default: a = 1; b = 1;
+  }
+  return makeProblem(a, op, b);
+}
+
+function recordTime(history, key, ms) {
+  const e = history[key] || { times: [], count: 0 };
+  return { ...history, [key]: { times: [...e.times, ms].slice(-20), count: e.count + 1 } };
+}
+
+const DEFAULT_W = 4000;
+function weightedProblem(ops, history, lastKey, addDigits, mulDigits) {
+  const pool = Array.from({ length: 40 }, () => generateProblem(ops, addDigits, mulDigits)).filter(p => p.key !== lastKey);
+  const active = pool.length ? pool : Array.from({ length: 10 }, () => generateProblem(ops, addDigits, mulDigits));
+  const weights = active.map(p => { const h = history[p.key]; return h?.times.length ? Math.max(arrAvg(h.times), 500) : DEFAULT_W; });
+  const total = weights.reduce((s, w) => s + w, 0);
+  let r = Math.random() * total;
+  for (let i = 0; i < active.length; i++) { r -= weights[i]; if (r <= 0) return active[i]; }
+  return active[active.length - 1];
+}
+
+// ── Improve mode ──────────────────────────────────────────────────────────────
+const IMPROVE_COLS = {
+  "+": ["no carry", "carry"],
+  "−": ["no borrow", "borrow"],
+  "×": ["easy", "medium", "hard"],
+  "÷": ["easy", "medium", "hard"],
+};
+
+const IMPROVE_COL_HINTS = {
+  "+": { "no carry": "e.g. 3+4", "carry": "e.g. 7+6" },
+  "−": { "no borrow": "e.g. 7−3", "borrow": "e.g. 23−16" },
+  "×": { "easy": "2,3,5,10", "medium": "4,6", "hard": "7,8,9" },
+  "÷": { "easy": "÷2,3,5", "medium": "÷4,6", "hard": "÷7,8,9" },
+};
+const IMPROVE_COL_NUMS = {
+  "×": { easy: "2,3,5", med: "4,6", hard: "7,8,9" },
+  "÷": { easy: "2,3,5", med: "4,6", hard: "7,8,9" },
+};
+const MIN_CELL_PROBLEMS = 3;
+const MIN_BUCKET_PROBLEMS = 5;
+const SLOW_THRESHOLD = 1.5;
+
+function classifyImproveCell(a, op, b) {
+  if (op === "+") return (a % 10) + (b % 10) >= 10 ? "carry" : "no carry";
+  if (op === "−") return (a % 10) < (b % 10) ? "borrow" : "no borrow";
+  const dom = n => { if (digitCount(n) === 1) return n; const ones = n % 10; return ones !== 0 ? ones : (Math.floor(n / 10) % 10 || 1); };
+  const diffs = op === "÷" ? [factorDiff(dom(b))] : [factorDiff(dom(a)), factorDiff(dom(b))];
+  if (diffs.includes("hard")) return "hard";
+  if (diffs.includes("medium")) return "medium";
+  return "easy";
+}
+
+function matchesDig(a, op, b, d) {
+  if (op === "+" || op === "−" || op === "×") return digitCount(a) === d && digitCount(b) === d;
+  if (op === "÷") return digitCount(b) === d;
+  return false;
+}
+
+function computeImproveGrid(history, digitSize) {
+  const grid = {};
+  for (const op of ["+", "−", "×", "÷"]) {
+    grid[op] = {};
+    for (const col of IMPROVE_COLS[op]) grid[op][col] = { times: [], count: 0, median: 0 };
+  }
+  for (const [key, data] of Object.entries(history)) {
+    if (!data.times.length) continue;
+    const p = parseKey(key); if (!p) continue;
+    if (!matchesDig(p.a, p.op, p.b, digitSize)) continue;
+    const col = classifyImproveCell(p.a, p.op, p.b);
+    if (grid[p.op]?.[col]) { grid[p.op][col].times.push(...data.times); grid[p.op][col].count += data.times.length; }
+  }
+  for (const op of Object.keys(grid))
+    for (const col of Object.keys(grid[op])) {
+      const c = grid[op][col]; c.median = c.count > 0 ? arrMedian(c.times) : 0;
+    }
+  return grid;
+}
+
+function generateForCell(op, col, digitSize, lastKey) {
+  const [lo, hi] = digitRange(digitSize);
+  for (let i = 0; i < 300; i++) {
+    let a, b;
+    switch (op) {
+      case "+": a = randInt(lo, hi); b = randInt(lo, hi); break;
+      case "−": { const x = randInt(lo, hi), y = randInt(lo, hi); a = Math.max(x, y); b = Math.min(x, y); break; }
+      case "×": a = randInt(lo, hi); b = randInt(lo, hi); break;
+      case "÷": { b = randInt(Math.max(1, lo), hi); const ans = randInt(lo, hi); a = b * ans; if (a > 999) a = b * Math.floor(999 / b); break; }
+      default: a = 1; b = 1;
+    }
+    const p = makeProblem(a, op, b);
+    if (classifyImproveCell(p.a, p.op, p.b) === col && p.key !== lastKey) return p;
+  }
+  return null;
+}
+
+// ── Formatting ────────────────────────────────────────────────────────────────
+function fmtTime(ms) { return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`; }
+function dotColor(ms) { return !ms ? null : ms < 2000 ? "#4ade80" : ms < 4500 ? "#facc15" : "#f87171"; }
+function timeColor(ms) { return ms < 2000 ? "#4ade80" : ms < 4500 ? "#facc15" : "#f87171"; }
+function speedColor(n) {
+  const t = Math.max(0, Math.min(1, n));
+  if (t < 0.5) { const x = t / 0.5; return `rgb(${Math.round(74+176*x)},${Math.round(222-18*x)},${Math.round(128-107*x)})`; }
+  const x = (t-0.5)/0.5; return `rgb(${Math.round(250-2*x)},${Math.round(204-91*x)},${Math.round(21+92*x)})`;
+}
+
+// ── SpeedChart ────────────────────────────────────────────────────────────────
+function SpeedChart({ solved, t }) {
+  const [hovered, setHovered] = useState(null);
+  if (solved.length < 2) return null;
+  const W = 440, H = 150, P = { top: 14, right: 10, bottom: 28, left: 44 };
+  const iW = W - P.left - P.right, iH = H - P.top - P.bottom;
+  const times = solved.map(s => s.ms);
+  const minT = Math.min(...times), maxT = Math.max(...times), rng = maxT - minT || 1000;
+  const px = i => P.left + (i / (solved.length - 1)) * iW;
+  const py = ms => P.top + (1 - (ms - minT) / rng) * iH;
+  const norm = ms => (ms - minT) / rng;
+  const pts = solved.map((s, i) => ({ x: px(i), y: py(s.ms), ms: s.ms, n: norm(s.ms) }));
+  const yTicks = [0, 0.33, 0.66, 1].map(f => ({ y: py(minT + rng * f), label: fmtTime(Math.round(minT + rng * f)) }));
+  const xStep = Math.max(1, Math.floor(solved.length / 7));
+  const xTicks = solved.map((_, i) => i).filter(i => i === 0 || (i + 1) % xStep === 0 || i === solved.length - 1);
+  const hp = hovered !== null ? pts[hovered] : null;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block", overflow: "visible" }} onMouseLeave={() => setHovered(null)}>
+      {yTicks.map((tk, i) => <line key={i} x1={P.left} x2={W-P.right} y1={tk.y} y2={tk.y} stroke={t.rowBorder} strokeWidth={0.5} strokeDasharray="3 4" />)}
+      <line x1={P.left} x2={P.left} y1={P.top} y2={H-P.bottom} stroke={t.rowBorder} strokeWidth={1} />
+      <line x1={P.left} x2={W-P.right} y1={H-P.bottom} y2={H-P.bottom} stroke={t.rowBorder} strokeWidth={1} />
+      {pts.slice(0,-1).map((p,i) => <line key={i} x1={p.x} y1={p.y} x2={pts[i+1].x} y2={pts[i+1].y} stroke={speedColor((p.n+pts[i+1].n)/2)} strokeWidth={2.5} strokeLinecap="round" />)}
+      {pts.map((p,i) => <circle key={i} cx={p.x} cy={p.y} r={hovered===i?5.5:3.5} fill={speedColor(p.n)} stroke={t.bg} strokeWidth={1.5} style={{cursor:"crosshair",transition:"r 0.08s"}} onMouseEnter={()=>setHovered(i)} />)}
+      {hp && (() => {
+        const TW=94, TH=40;
+        const tx = Math.min(Math.max(hp.x-TW/2, P.left), W-P.right-TW);
+        const ty = hp.y-TH-12 < P.top ? hp.y+14 : hp.y-TH-12;
+        return <g>
+          <rect x={tx} y={ty} width={TW} height={TH} rx={4} fill={t.rowBg} stroke={t.rowBorder} strokeWidth={1}/>
+          <text x={tx+TW/2} y={ty+14} textAnchor="middle" fill={t.text} fontSize={10} fontFamily="IBM Plex Mono,monospace" fontWeight={600}>{solved[hovered].display}</text>
+          <text x={tx+TW/2} y={ty+30} textAnchor="middle" fill={speedColor(hp.n)} fontSize={12} fontFamily="IBM Plex Mono,monospace" fontWeight={700}>{fmtTime(hp.ms)}</text>
+        </g>;
+      })()}
+      {yTicks.map((tk,i) => <text key={i} x={P.left-6} y={tk.y+4} textAnchor="end" fill={t.labelText} fontSize={9} fontFamily="IBM Plex Mono,monospace">{tk.label}</text>)}
+      {xTicks.map(i => <text key={i} x={px(i)} y={H-5} textAnchor="middle" fill={t.labelText} fontSize={9} fontFamily="IBM Plex Mono,monospace">{i+1}</text>)}
+    </svg>
+  );
+}
+
+// ── BucketReport ──────────────────────────────────────────────────────────────
+function BucketReport({ sessionSolved, pastSessions, history, t, sectionLabel }) {
+  const [expanded, setExpanded] = useState(false);
+  const allTime = computeAllTimeBuckets(history);
+
+  const sbTimes = {};
+  for (const s of sessionSolved) {
+    if (!sbTimes[s.bucket]) sbTimes[s.bucket] = [];
+    sbTimes[s.bucket].push(s.ms);
+  }
+
+  const rows = Object.entries(sbTimes).map(([bk, times]) => {
+    const sAvg = arrAvg(times);
+    const at = allTime[bk];
+    const isWeak = at && at.count >= MIN_BUCKET_PROBLEMS && sAvg > at.median * SLOW_THRESHOLD;
+    const lastWithBucket = pastSessions.slice(1).find(s => s.bucketStats?.[bk]);
+    const lastAvg = lastWithBucket?.bucketStats?.[bk]?.avg ?? null;
+    const delta = lastAvg != null ? sAvg - lastAvg : null;
+    return { bk, sAvg, atMedian: at?.median, isWeak, delta, count: times.length };
+  }).sort((a, b) => (b.isWeak ? 1 : 0) - (a.isWeak ? 1 : 0) || b.sAvg - a.sAvg);
+
+  if (!rows.length) return null;
+  const weakCount = rows.filter(r => r.isWeak).length;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={sectionLabel}>performance by category</div>
+        <button onClick={() => setExpanded(e => !e)}
+          style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.subText, padding: 0, letterSpacing: "0.03em" }}>
+          {expanded ? "hide ▴" : "details ▾"}
+        </button>
+      </div>
+
+      {!expanded && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+          {weakCount === 0
+            ? <span style={{ fontSize: 12, color: "#4ade80" }}>✓ no weak spots this session</span>
+            : rows.filter(r => r.isWeak).map(r => (
+              <span key={r.bk} style={{ fontSize: 11, padding: "3px 9px", borderRadius: 999, background: "#f8717114", color: "#f87171", border: "1px solid #f8717130" }}>
+                ⚠ {r.bk}
+              </span>
+            ))
+          }
+        </div>
+      )}
+
+      {expanded && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+          {/* header */}
+          <div style={{ display: "flex", gap: 8, padding: "0 8px 4px", borderBottom: `1px solid ${t.rowBorder}` }}>
+            <span style={{ flex: 1, fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.1em" }}>bucket</span>
+            <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.1em", minWidth: 40, textAlign: "right" }}>this</span>
+            <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.1em", minWidth: 52, textAlign: "right" }}>median</span>
+            <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.1em", minWidth: 44, textAlign: "right" }}>delta</span>
+            <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.1em", minWidth: 16, textAlign: "right" }}>n</span>
+          </div>
+          {rows.map(r => (
+            <div key={r.bk} style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 8px", borderRadius: 4, background: r.isWeak ? "#f8717108" : "transparent", border: `1px solid ${r.isWeak ? "#f8717125" : t.rowBorder}` }}>
+              <span style={{ flex: 1, fontSize: 11, color: r.isWeak ? "#f87171" : t.subText }}>{r.isWeak && "⚠ "}{r.bk}</span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: timeColor(r.sAvg), minWidth: 40, textAlign: "right" }}>{fmtTime(r.sAvg)}</span>
+              <span style={{ fontSize: 11, color: t.labelText, minWidth: 52, textAlign: "right" }}>
+                {r.atMedian != null ? fmtTime(r.atMedian) : "—"}
+              </span>
+              <span style={{ fontSize: 11, fontWeight: 700, minWidth: 44, textAlign: "right", color: r.delta == null ? t.labelText : r.delta < 0 ? "#4ade80" : "#f87171" }}>
+                {r.delta == null ? "—" : `${r.delta < 0 ? "▼" : "▲"} ${fmtTime(Math.abs(r.delta))}`}
+              </span>
+              <span style={{ fontSize: 10, color: t.labelText, minWidth: 16, textAlign: "right" }}>{r.count}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── ResultsPanel ──────────────────────────────────────────────────────────────
+function ResultsPanel({ solved, sessionDate, avgMs, pastSessions, history, t, sectionLabel, onBack, onAgain }) {
+  const sortedSolved = [...solved].sort((a, b) => b.ms - a.ms);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 26 }}>
+      <div>
+        <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: "-0.02em", color: t.logoText }}>
+          {sessionDate ? "past session" : "time's up"}
+        </div>
+        <p style={{ margin: "5px 0 0", fontSize: 12, color: t.subText }}>
+          {sessionDate && new Date(sessionDate).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) + " · "}
+          {solved.length} solved{solved.length > 0 ? ` · ${fmtTime(avgMs)} avg` : ""}
+        </p>
+      </div>
+
+      {solved.length >= 2 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={sectionLabel}>speed over session</div>
+          <SpeedChart solved={solved} t={t} />
+        </div>
+      )}
+
+      <BucketReport sessionSolved={solved} pastSessions={pastSessions} history={history} t={t} sectionLabel={sectionLabel} />
+
+      {sortedSolved.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={sectionLabel}>slowest this session</div>
+          <div style={{ display: "flex", flexDirection: "column", maxHeight: 220, overflowY: "auto" }}>
+            {sortedSolved.map((p, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 0", borderBottom: `1px solid ${t.lbBorder}` }}>
+                <span style={{ flex: 1, fontSize: 14 }}>{p.display}</span>
+                <span style={{ fontSize: 13, color: t.subText }}>= {p.answer}</span>
+                <span style={{ fontSize: 14, fontWeight: 700, minWidth: 56, textAlign: "right", color: timeColor(p.ms) }}>{fmtTime(p.ms)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 10 }}>
+        <button className="actionBtn" onClick={onBack}
+          style={{ padding: "13px 22px", background: t.secondBtnBg, color: t.secondBtnText, border: `1px solid ${t.secondBtnBorder}`, borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
+          ← {sessionDate ? "back" : "home"}
+        </button>
+        {onAgain && (
+          <button className="actionBtn" onClick={onAgain}
+            style={{ padding: "13px 22px", background: t.startBtnBg, color: t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
+            again →
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── ImproveGrid ───────────────────────────────────────────────────────────────
+function cellColor(count, median, baseline, light) {
+  if (count < MIN_CELL_PROBLEMS) return { bg: "transparent", text: null, border: null, hasData: false };
+  const ratio = median / Math.max(baseline, 1);
+  const bands = light ? [
+    [0.50,  "#166534", "#bbf7d0", "#16a34a60"],
+    [0.75,  "#15803d", "#dcfce7", "#16a34a50"],
+    [0.90,  "#166534", "#f0fdf4", "#16a34a40"],
+    [1.05,  "#14532d", "#f0fdf4", "#16a34a30"],
+    [1.20,  "#92400e", "#fef3c7", "#d9770660"],
+    [1.40,  "#b45309", "#fef9c3", "#ca8a0460"],
+    [1.70,  "#991b1b", "#fee2e2", "#dc262660"],
+    [2.20,  "#7f1d1d", "#fecaca", "#ef444470"],
+    [3.00,  "#6b0f0f", "#fca5a5", "#f8717180"],
+    [Infinity, "#450a0a", "#fca5a5", "#f8717190"],
+  ] : [
+    [0.50,  "#4ade80", "#052e1635", "#4ade8070"],
+    [0.75,  "#6ee7a0", "#14532d35", "#6ee7a060"],
+    [0.90,  "#a7f3c0", "#16a34a28", "#a7f3c050"],
+    [1.05,  "#bbf7d0", "#15803d20", "#bbf7d040"],
+    [1.20,  "#fcd34d", "#ca8a0430", "#fcd34d50"],
+    [1.40,  "#fbbf24", "#d9770635", "#fbbf2460"],
+    [1.70,  "#ef4444", "#7f1d1d35", "#ef444460"],
+    [2.20,  "#dc2626", "#7f1d1d40", "#dc262660"],
+    [3.00,  "#b91c1c", "#450a0a40", "#b91c1c60"],
+    [Infinity, "#991b1b", "#450a0a50", "#991b1b70"],
+  ];
+  for (const [threshold, text, bg, border] of bands) {
+    if (ratio <= threshold) return { bg, text, border, hasData: true };
+  }
+  return bands[bands.length - 1].slice(1).reduce((o, v, i) => ({ ...o, [["text","bg","border"][i]]: v, hasData: true }), {});
+}
+
+// ── CellHistoryChart ──────────────────────────────────────────────────────────
+function CellHistoryChart({ op, col, digitSize, pastSessions, baselineMs, t, light, onViewSession, onClose }) {
+  const [hovered, setHovered] = useState(null);
+  const points = [...pastSessions].reverse().map(s => {
+    const relevant = (s.solved || []).filter(p => {
+      if (!p || p.op !== op) return false;
+      if (!matchesDig(p.a, p.op, p.b, digitSize)) return false;
+      return classifyImproveCell(p.a, p.op, p.b) === col;
+    });
+    if (!relevant.length) return null;
+    return { session: s, avg: arrAvg(relevant.map(p => p.ms)), count: relevant.length };
+  }).filter(Boolean);
+
+  const W = 340, H = 140, P = { top: 14, right: 14, bottom: 30, left: 48 };
+  const iW = W - P.left - P.right, iH = H - P.top - P.bottom;
+  const times = points.map(p => p.avg);
+  const minT = Math.min(...times, baselineMs * 0.7);
+  const maxT = Math.max(...times, baselineMs * 1.3);
+  const rng = maxT - minT || 1000;
+  const px = i => P.left + (points.length < 2 ? iW / 2 : (i / (points.length - 1)) * iW);
+  const py = ms => P.top + (1 - (ms - minT) / rng) * iH;
+  const baselineY = py(baselineMs);
+  const hp = hovered !== null ? points[hovered] : null;
+
+  const modal = (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200 }} onClick={onClose}>
+      <div style={{ background: t.bg, border: `1px solid ${t.rowBorder}`, borderRadius: 10, padding: "18px 20px 16px", width: 380, maxWidth: "calc(100vw - 32px)", boxShadow: "0 12px 40px rgba(0,0,0,0.4)" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+            <span style={{ fontSize: 15, fontWeight: 800, color: t.text }}>{op} · {col}</span>
+            <span style={{ fontSize: 11, color: t.subText }}>{["single","double","triple"][digitSize-1]}-digit · {points.length} sessions</span>
+          </div>
+          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 15, color: t.subText, padding: 0, lineHeight: 1 }}>✕</button>
+        </div>
+        {points.length < 1 ? (
+          <p style={{ fontSize: 12, color: t.subText, margin: "16px 0" }}>No session data for this bucket yet.</p>
+        ) : (
+          <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block", overflow: "visible" }} onMouseLeave={() => setHovered(null)}>
+            {[0, 0.5, 1].map((f, i) => {
+              const y = py(minT + rng * f);
+              return <g key={i}>
+                <line x1={P.left} x2={W - P.right} y1={y} y2={y} stroke={t.rowBorder} strokeWidth={0.5} strokeDasharray="3 4" />
+                <text x={P.left - 5} y={y + 4} textAnchor="end" fill={t.subText} fontSize={9} fontFamily="IBM Plex Mono,monospace">{fmtTime(Math.round(minT + rng * f))}</text>
+              </g>;
+            })}
+            <line x1={P.left} x2={P.left} y1={P.top} y2={H - P.bottom} stroke={t.rowBorder} strokeWidth={1} />
+            <line x1={P.left} x2={W - P.right} y1={H - P.bottom} y2={H - P.bottom} stroke={t.rowBorder} strokeWidth={1} />
+            {baselineY >= P.top && baselineY <= H - P.bottom && <>
+              <line x1={P.left} x2={W - P.right} y1={baselineY} y2={baselineY} stroke={t.checkBorder} strokeWidth={1.5} strokeDasharray="5 3" opacity={0.7} />
+              <text x={W - P.right + 3} y={baselineY + 4} fill={t.checkBorder} fontSize={8} fontFamily="IBM Plex Mono,monospace" opacity={0.9}>target</text>
+            </>}
+            {points.length > 1 && points.slice(0, -1).map((p, i) =>
+              <line key={i} x1={px(i)} y1={py(p.avg)} x2={px(i + 1)} y2={py(points[i + 1].avg)} stroke={t.checkBorder} strokeWidth={2} opacity={0.4} />
+            )}
+            {points.map((p, i) => (
+              <circle key={i} cx={px(i)} cy={py(p.avg)} r={hovered === i ? 6.5 : 4.5}
+                fill={t.checkBorder} stroke={t.bg} strokeWidth={2}
+                style={{ cursor: "pointer", transition: "r 0.08s" }}
+                onMouseEnter={() => setHovered(i)}
+                onClick={() => { onViewSession(p.session); onClose(); }} />
+            ))}
+            {hp && (() => {
+              const TW = 138, TH = 50;
+              const tx = Math.min(Math.max(px(hovered) - TW / 2, P.left), W - P.right - TW);
+              const ty = py(hp.avg) - TH - 12 < P.top ? py(hp.avg) + 14 : py(hp.avg) - TH - 12;
+              return <g style={{ pointerEvents: "none" }}>
+                <rect x={tx} y={ty} width={TW} height={TH} rx={5} fill={t.cardBg || t.rowBg} stroke={t.rowBorder} strokeWidth={1} />
+                <text x={tx + TW / 2} y={ty + 15} textAnchor="middle" fill={t.subText} fontSize={9} fontFamily="IBM Plex Mono,monospace">
+                  {hp.session.date ? new Date(hp.session.date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "session"}
+                </text>
+                <text x={tx + TW / 2} y={ty + 31} textAnchor="middle" fill={t.text} fontSize={14} fontFamily="IBM Plex Mono,monospace" fontWeight={800}>{fmtTime(Math.round(hp.avg))}</text>
+                <text x={tx + TW / 2} y={ty + 44} textAnchor="middle" fill={t.subText} fontSize={9} fontFamily="IBM Plex Mono,monospace">{hp.count} solved · click to view</text>
+              </g>;
+            })()}
+          </svg>
+        )}
+        <p style={{ margin: "8px 0 0", fontSize: 9, color: t.labelText, letterSpacing: "0.03em" }}>dashed line = target · click any dot to view that session's full results</p>
+      </div>
+    </div>
+  );
+  return modal;
+}
+
+// ── ImproveGrid ───────────────────────────────────────────────────────────────
+function ImproveGrid({ history, digitSize, baselineMs, selectedCells, onToggleCell, onToggleRow, t, light, pastSessions, onViewSession }) {
+  const [openCell, setOpenCell] = useState(null);
+  const grid = computeImproveGrid(history, digitSize);
+
+  // Compute single-session best count per cell
+  const cellBest = {};
+  for (const op of ["+", "−", "×", "÷"]) {
+    cellBest[op] = {};
+    for (const col of IMPROVE_COLS[op]) {
+      let best = 0;
+      for (const s of pastSessions) {
+        const count = (s.solved || []).filter(p => p.op === op && matchesDig(p.a, p.op, p.b, digitSize) && classifyImproveCell(p.a, p.op, p.b) === col).length;
+        if (count > best) best = count;
+      }
+      cellBest[op][col] = best;
+    }
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+      {openCell && (() => {
+        const [op, ...rest] = openCell.split(":");
+        const col = rest.join(":");
+        return <CellHistoryChart op={op} col={col} digitSize={digitSize} pastSessions={pastSessions} baselineMs={baselineMs} t={t} light={light} onViewSession={onViewSession} onClose={() => setOpenCell(null)} />;
+      })()}
+      {["+", "−", "×", "÷"].map(op => {
+        const cols = IMPROVE_COLS[op];
+        const rowKeys = cols.map(col => `${op}:${col}`);
+        const allSelected = rowKeys.every(k => selectedCells.has(k));
+        return (
+          <div key={op} style={{ display: "flex", alignItems: "stretch", gap: 6 }}>
+            <button onClick={() => onToggleRow(op, !allSelected)}
+              style={{ width: 42, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, background: allSelected ? `${t.checkBg}22` : "transparent", border: `1px solid ${allSelected ? t.checkBorder : t.rowBorder}`, borderRadius: 6, cursor: "pointer", padding: "4px 2px", flexShrink: 0, transition: "all 0.12s" }}>
+              <span style={{ fontSize: 17, fontWeight: 700, color: allSelected ? t.checkBorder : t.text, lineHeight: 1 }}>{op}</span>
+              <span style={{ fontSize: 8, letterSpacing: "0.04em", color: allSelected ? t.checkBorder : t.labelText }}>{allSelected ? "all✓" : "all"}</span>
+            </button>
+            {cols.map(col => {
+              const data = grid[op][col];
+              const key = `${op}:${col}`;
+              const sel = selectedCells.has(key);
+              const { bg, text, border, hasData } = cellColor(data.count, data.median, baselineMs, light);
+              const activeBorder = sel ? t.checkBorder : (border ?? t.rowBorder);
+              const fg = hasData ? text : t.subText;
+              return (
+                <div key={col} style={{ flex: 1, borderRadius: 6, border: `2px solid ${activeBorder}`, background: sel ? `${t.checkBg}18` : (bg || "transparent"), display: "flex", flexDirection: "row", transition: "border-color 0.15s", boxShadow: sel ? `0 0 0 1px ${t.checkBorder}44` : "none" }}>
+                  {/* main clickable area */}
+                  <button onClick={() => onToggleCell(key)}
+                    style={{ flex: 1, background: "transparent", border: "none", borderRight: `1px solid ${activeBorder}`, cursor: "pointer", fontFamily: "inherit", padding: "7px 4px 7px 6px", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+                    <span style={{ fontSize: 9, color: fg, letterSpacing: "0.07em", textTransform: "uppercase", fontWeight: 700 }}>{col}</span>
+                    {IMPROVE_COL_HINTS[op]?.[col] && (
+                      <span style={{ fontSize: 9, color: fg, opacity: 0.7 }}>({IMPROVE_COL_HINTS[op][col]})</span>
+                    )}
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 3 }}>
+                      <span style={{ fontSize: 10, fontWeight: 600, color: fg }}>avg</span>
+                      <span style={{ fontSize: 15, fontWeight: 800, color: fg, fontVariantNumeric: "tabular-nums", lineHeight: 1 }}>
+                        {hasData ? fmtTime(data.median) : "—"}
+                      </span>
+                    </div>
+                    {hasData && (
+                      <div style={{ display: "flex", alignItems: "baseline", gap: 3 }}>
+                        <span style={{ fontSize: 10, fontWeight: 600, color: fg, opacity: 0.7 }}>target</span>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: fg, opacity: 0.75, fontVariantNumeric: "tabular-nums", lineHeight: 1 }}>{fmtTime(baselineMs)}</span>
+                      </div>
+                    )}
+                    <span style={{ fontSize: 9, color: fg, opacity: 0.6 }}>{cellBest[op][col] > 0 ? `best ${cellBest[op][col]}` : "no data"}</span>
+                  </button>
+                  {/* history button strip */}
+                  <button onClick={() => setOpenCell(key)}
+                    style={{ width: 22, background: "transparent", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: fg, opacity: 0.5, fontSize: 11, padding: 0, flexShrink: 0 }}
+                    title="view history">
+                    ↗
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── InfoBox ───────────────────────────────────────────────────────────────────
+function InfoBox({ t, children }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <button onClick={() => setOpen(o => !o)}
+        style={{ display: "flex", alignItems: "center", gap: 7, background: "none", border: "none", cursor: "pointer", padding: 0, fontFamily: "inherit", width: "fit-content" }}>
+        <span style={{ width: 16, height: 16, borderRadius: 999, border: `1.5px solid ${t.subText}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 700, color: t.subText, flexShrink: 0 }}>i</span>
+        <span style={{ fontSize: 11, color: t.subText, letterSpacing: "0.03em" }}>how improve mode works</span>
+        <span style={{ fontSize: 10, color: t.labelText }}>{open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+        <div style={{ fontSize: 12, color: t.subText, lineHeight: 1.6, padding: "10px 12px", background: t.rowBg, borderRadius: 6, border: `1px solid ${t.rowBorder}` }}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── PillToggle ────────────────────────────────────────────────────────────────
+function PillToggle({ value, options, onChange, t, disabledValue, disabledReason }) {
+  const idx = options.findIndex(o => o.value === value);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ position: "relative", display: "flex", background: t.pillTrack, borderRadius: 999, padding: 4 }}>
+        <div style={{
+          position: "absolute", top: 4, bottom: 4,
+          left: `calc(${idx * (100 / options.length)}% + 4px)`,
+          width: `calc(${100 / options.length}% - 8px)`,
+          background: t.pillBg, borderRadius: 999,
+          transition: "left 0.22s cubic-bezier(0.4,0,0.2,1)",
+          boxShadow: "0 1px 4px rgba(0,0,0,0.2)", pointerEvents: "none",
+        }} />
+        {options.map(opt => {
+          const dis = opt.value === disabledValue;
+          const active = value === opt.value;
+          return (
+            <button key={opt.value} onClick={() => !dis && onChange(opt.value)}
+              style={{
+                flex: 1, padding: "12px 20px", background: "transparent", border: "none",
+                borderRadius: 999, cursor: dis ? "not-allowed" : "pointer",
+                fontFamily: "inherit", fontSize: 13, fontWeight: 700, lineHeight: 1,
+                color: dis ? t.pillTextDisabled : active ? t.pillTextActive : t.pillText,
+                position: "relative", zIndex: 1, transition: "color 0.2s",
+                textAlign: "center",
+              }}>
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+      {disabledValue && disabledReason && (
+        <div style={{ textAlign: "center", fontSize: 11, color: t.subText, letterSpacing: "0.02em" }}>
+          ⚠ improve mode requires more play — need at least {MIN_BUCKET_PROBLEMS} answers per category
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Theme ─────────────────────────────────────────────────────────────────────
+function makeTheme(light) {
+  return light ? {
+    bg: "#f5f2eb", text: "#1a1410", subText: "#8a7f6a", labelText: "#a09080",
+    logoText: "#1a1410", equationText: "#1a1410", equationFlash: "#16a34a",
+    inputText: "#1a1410", inputBorder: "#c8bfaa", inputCaret: "#c0922a",
+    equalsColor: "#c8bfaa", rowBg: "#ece8df", rowBorder: "#ddd6c4",
+    checkBg: "#c0922a", checkBorder: "#c0922a", checkBorderOff: "#c8bfaa",
+    numInputBg: "#e8e4db", numInputBgOff: "#ede9e0", numInputBorder: "#c8bfaa",
+    numInputBorderOff: "#ddd8ce", numInputText: "#3a3020", numInputTextOff: "#b0a898",
+    lbBorder: "#ddd6c4", dotEmpty: "#ddd6c4", dotActive: "#c0922a",
+    timerColor: "#3a3020", timerUrgent: "#c0392b", solvedColor: "#8a7f6a",
+    startBtnBg: "#c0922a", startBtnText: "#fff",
+    secondBtnBg: "transparent", secondBtnText: "#8a7f6a", secondBtnBorder: "#c8bfaa",
+    scrollTrack: "#ece8df", scrollThumb: "#c8bfaa", sliderAccent: "#c0922a",
+    segBg: "#e0dbd0", segActive: "#fff", segText: "#8a7f6a", segTextActive: "#1a1410",
+    toggleBg: "#e0dbd0", toggleIcon: "☀️",
+    sessionRowBg: "#ece8df", sessionRowHover: "#e0dbd0",
+    pillTrack: "#e0dbd0", pillBg: "#fff",
+    pillText: "#8a7f6a", pillTextActive: "#1a1410", pillTextDisabled: "#c8bfaa",
+  } : {
+    bg: "#0a0a0a", text: "#e8e0d0", subText: "#888880", labelText: "#666660",
+    logoText: "#f0e8c8", equationText: "#f0e8c8", equationFlash: "#4ade80",
+    inputText: "#f0e8c8", inputBorder: "#242424", inputCaret: "#f0c040",
+    equalsColor: "#2e2e2e", rowBg: "#131313", rowBorder: "#2c2c2c",
+    checkBg: "#f0c040", checkBorder: "#f0c040", checkBorderOff: "#2e2e2e",
+    numInputBg: "#161616", numInputBgOff: "#0c0c0c", numInputBorder: "#2e2e2e",
+    numInputBorderOff: "#1c1c1c", numInputText: "#c8c0b0", numInputTextOff: "#383838",
+    lbBorder: "#141414", dotEmpty: "#2a2a2a", dotActive: "#f0c040",
+    timerColor: "#4a4a4a", timerUrgent: "#f87171", solvedColor: "#3a3a3a",
+    startBtnBg: "#f0c040", startBtnText: "#0a0a0a",
+    secondBtnBg: "transparent", secondBtnText: "#555", secondBtnBorder: "#242424",
+    scrollTrack: "#0d0d0d", scrollThumb: "#222", sliderAccent: "#f0c040",
+    segBg: "#161616", segActive: "#2a2a2a", segText: "#444", segTextActive: "#e0d8c8",
+    toggleBg: "#1a1a1a", toggleIcon: "🌙",
+    sessionRowBg: "#111", sessionRowHover: "#1a1a1a",
+    pillTrack: "#161616", pillBg: "#2a2a2a",
+    pillText: "#555", pillTextActive: "#e0d8c8", pillTextDisabled: "#2c2c2c",
+  };
+}
+
+// ── Sub-components ────────────────────────────────────────────────────────────
+const DURATION_OPTIONS = [
+  { label: "30s", value: 30 }, { label: "1 min", value: 60 },
+  { label: "2 min", value: 120 }, { label: "3 min", value: 180 },
+  { label: "5 min", value: 300 },
+];
+// ── ScoresTab ─────────────────────────────────────────────────────────────────
+function ScoreHistoryModal({ op, digitName, digitSize, pastSessions, t, onClose }) {
+  // Build progression: chronological sessions with running high score
+  const chronological = [...pastSessions].reverse();
+  let runningBest = 0;
+  const progression = [];
+  for (const s of chronological) {
+    const count = (s.solved || []).filter(p => p.op === op && matchesDig(p.a, p.op, p.b, digitSize)).length;
+    if (count > runningBest) {
+      runningBest = count;
+      progression.push({ session: s, count, date: s.date });
+    }
+  }
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200 }} onClick={onClose}>
+      <div style={{ background: t.bg, border: `1px solid ${t.rowBorder}`, borderRadius: 10, padding: "18px 20px 16px", width: 360, maxWidth: "calc(100vw - 32px)", boxShadow: "0 12px 40px rgba(0,0,0,0.4)" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div>
+            <span style={{ fontSize: 15, fontWeight: 800, color: t.text }}>{op} · {digitName}-digit</span>
+            <span style={{ fontSize: 11, color: t.subText, marginLeft: 8 }}>high score history</span>
+          </div>
+          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 15, color: t.subText, padding: 0 }}>✕</button>
+        </div>
+
+        {progression.length === 0 ? (
+          <p style={{ fontSize: 12, color: t.subText, margin: "16px 0" }}>No sessions with this operation yet.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", gap: 10, padding: "0 4px 6px", borderBottom: `1px solid ${t.rowBorder}` }}>
+              <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.06em", flex: 1 }}>date</span>
+              <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.06em", minWidth: 60, textAlign: "right" }}>solved</span>
+              <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.06em", minWidth: 40, textAlign: "right" }}>avg</span>
+            </div>
+            {[...progression].reverse().map((p, i) => {
+              const isLatest = i === 0;
+              const relevant = (p.session.solved || []).filter(s => s.op === op && matchesDig(s.a, s.op, s.b, digitSize));
+              const avg = relevant.length ? arrAvg(relevant.map(s => s.ms)) : null;
+              return (
+                <div key={i}
+                  style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 4px", background: isLatest ? `${t.checkBg}18` : "transparent", border: `1px solid ${isLatest ? t.checkBorder : "transparent"}`, borderRadius: 6 }}>
+                  <div style={{ flex: 1 }}>
+                    <span style={{ fontSize: 12, color: t.text, fontWeight: 600 }}>
+                      {new Date(p.date).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                    </span>
+                    {isLatest && <span style={{ fontSize: 9, color: t.checkBorder, marginLeft: 6, fontWeight: 700 }}>current best</span>}
+                  </div>
+                  <span style={{ fontSize: 15, fontWeight: 800, color: isLatest ? t.checkBorder : t.text, minWidth: 60, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{p.count}</span>
+                  <span style={{ fontSize: 11, color: t.subText, minWidth: 40, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{avg ? fmtTime(Math.round(avg)) : "—"}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <p style={{ margin: "12px 0 0", fontSize: 9, color: t.labelText }}>each row is a session that set a new personal best</p>
+      </div>
+    </div>
+  );
+}
+
+function ScoresTab({ pastSessions, t, onViewSession }) {
+  const [openCell, setOpenCell] = useState(null); // "op:d"
+  const ops = ["+", "−", "×", "÷"];
+  const opNames = { "+": "Addition", "−": "Subtraction", "×": "Multiplication", "÷": "Division" };
+  const digits = [1, 2, 3];
+  const digitNames = ["single", "double", "triple"];
+
+  const highScores = {};
+  for (const op of ops) {
+    highScores[op] = {};
+    for (const d of digits) {
+      let best = null;
+      let bestSession = null;
+      for (const s of pastSessions) {
+        const count = (s.solved || []).filter(p => p.op === op && matchesDig(p.a, p.op, p.b, d)).length;
+        if (count > 0 && (best === null || count > best)) { best = count; bestSession = s; }
+      }
+      highScores[op][d] = { count: best, session: bestSession };
+    }
+  }
+
+  const hasAny = ops.some(op => digits.some(d => highScores[op][d].count !== null));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {openCell && (() => {
+        const [op, ds] = openCell.split(":");
+        const d = parseInt(ds);
+        return <ScoreHistoryModal op={op} digitName={digitNames[d-1]} digitSize={d} pastSessions={pastSessions} t={t} onClose={() => setOpenCell(null)} />;
+      })()}
+
+      <div style={{ fontSize: 11, fontWeight: 700, color: t.subText, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+        🏆 high scores — most solved per session
+      </div>
+
+      {!hasAny && (
+        <p style={{ fontSize: 13, color: t.subText, margin: 0 }}>no scores yet — complete a session to see your high scores</p>
+      )}
+
+      {ops.map(op => (
+        <div key={op}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: t.subText, letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 6 }}>
+            {op} {opNames[op]}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            {digits.map((d, i) => {
+              const { count, session } = highScores[op][d];
+              return (
+                <button key={d} onClick={() => setOpenCell(`${op}:${d}`)}
+                  style={{ flex: 1, padding: "10px 8px", borderRadius: 7, border: `1px solid ${count ? t.checkBorder + "60" : t.rowBorder}`, background: t.rowBg, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3, minHeight: 80, cursor: "pointer", fontFamily: "inherit", transition: "border-color 0.15s" }}>
+                  <span style={{ fontSize: 9, color: t.labelText, letterSpacing: "0.06em", textTransform: "uppercase" }}>{digitNames[i]}</span>
+                  <span style={{ fontSize: 28, fontWeight: 800, color: count !== null ? t.text : t.labelText, fontVariantNumeric: "tabular-nums", lineHeight: 1.1 }}>{count !== null ? count : "—"}</span>
+                  <span style={{ fontSize: 9, color: t.subText, minHeight: 14 }}>{count !== null ? "solved" : ""}</span>
+                  <span style={{ fontSize: 8, color: t.labelText, minHeight: 12 }}>
+                    {session?.date ? new Date(session.date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const MODE_OPTIONS = [{ label: "Train", value: "train" }, { label: "Improve", value: "improve" }, { label: "Scores", value: "scores" }];
+
+function DigitPicker({ value, onChange, t, disabled }) {
+  // value is an array of selected digit counts e.g. [1] or [1,2]
+  const toggle = d => {
+    if (disabled) return;
+    const next = value.includes(d)
+      ? value.filter(x => x !== d)
+      : [...value, d].sort();
+    if (next.length === 0) return; // must keep at least one
+    onChange(next);
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 3, opacity: disabled ? 0.35 : 1, transition: "opacity 0.15s" }}>
+      <span style={{ fontSize: 9, color: t.labelText, letterSpacing: "0.06em", textTransform: "uppercase" }}>digits</span>
+      <div style={{ display: "flex", gap: 3 }}>
+        {[1, 2, 3].map(d => {
+          const on = value.includes(d);
+          return (
+            <button key={d} onClick={() => toggle(d)}
+              style={{ padding: "4px 8px", borderRadius: 4, border: `1px solid ${on ? t.checkBorder : t.rowBorder}`, background: on ? t.checkBg : "transparent", color: on ? "#fff" : t.subText, fontFamily: "inherit", fontSize: 11, fontWeight: 700, cursor: disabled ? "default" : "pointer", transition: "all 0.12s" }}>
+              {d}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function OpRow({ symbol, label, active, onToggle, t, children }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderRadius: 6, background: active ? t.rowBg : "transparent", border: `1px solid ${active ? t.rowBorder : "transparent"}`, transition: "all 0.15s" }}>
+      <button onClick={onToggle} style={{ width: 17, height: 17, borderRadius: 3, flexShrink: 0, padding: 0, border: `1.5px solid ${active ? t.checkBorder : t.checkBorderOff}`, background: active ? t.checkBg : "transparent", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        {active && <span style={{ fontSize: 10, color: "#fff", fontWeight: 900, lineHeight: 1 }}>✓</span>}
+      </button>
+      <span style={{ fontSize: 16, fontWeight: 700, width: 16, textAlign: "center", color: active ? t.text : t.checkBorderOff }}>{symbol}</span>
+      <span style={{ fontSize: 12, letterSpacing: "0.04em", color: active ? t.subText : t.checkBorderOff, flex: 1 }}>{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function SegmentedControl({ options, value, onChange, t }) {
+  return (
+    <div style={{ display: "flex", background: t.segBg, borderRadius: 6, padding: 3, gap: 2 }}>
+      {options.map(opt => (
+        <button key={opt.value} onClick={() => onChange(opt.value)}
+          style={{ flex: 1, padding: "7px 10px", borderRadius: 4, border: "none", cursor: "pointer", background: value === opt.value ? t.segActive : "transparent", color: value === opt.value ? t.segTextActive : t.segText, fontFamily: "inherit", fontSize: 12, fontWeight: value === opt.value ? 700 : 400, transition: "all 0.15s", boxShadow: value === opt.value ? "0 1px 3px rgba(0,0,0,0.15)" : "none" }}>
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+export default function App() {
+  const [lightMode, setLightMode] = useState(true);
+  const [screen, setScreen] = useState("home");
+  const [history, setHistory] = useState({});
+  const [pastSessions, setPastSessions] = useState([]);
+  const [viewingSession, setViewingSession] = useState(null);
+  const [showPast, setShowPast] = useState(false);
+
+  const [trainingMode, setTrainingMode] = useState("train");
+  const [ops, setOps] = useState(["+"]);
+  const [addDigits, setAddDigits] = useState([[1], [1]]); // [leftOperand digit choices, rightOperand digit choices]
+  const [mulDigits, setMulDigits] = useState([[1], [1]]);
+  const [duration, setDuration] = useState(120);
+  const [improveDigitSize, setImproveDigitSize] = useState(1);
+  const [baselineMs, setBaselineMs] = useState(3000);
+  const [selectedCells, setSelectedCells] = useState(new Set());
+
+  const [current, setCurrent] = useState(null);
+  const [input, setInput] = useState("");
+  const [flash, setFlash] = useState(false);
+  const [solved, setSolved] = useState([]);
+  const [timeLeft, setTimeLeft] = useState(120);
+
+  const problemStartRef = useRef(null);
+  const histRef = useRef({});
+  const pastSessionsRef = useRef([]);
+  const opsRef = useRef(ops);
+  const addDigitsRef = useRef(addDigits);
+  const mulDigitsRef = useRef(mulDigits);
+  const modeRef = useRef("train");
+  const improveDigitSizeRef = useRef(1);
+  const baselineMsRef = useRef(3000);
+  const selectedCellsRef = useRef(new Set());
+  const inputRef = useRef(null);
+  const timerRef = useRef(null);
+  const solvedRef = useRef([]);
+
+  const t = makeTheme(lightMode);
+
+  useEffect(() => {
+    loadHistory().then(h => { setHistory(h); histRef.current = h; });
+    loadSessions().then(ss => { setPastSessions(ss); pastSessionsRef.current = ss; });
+  }, []);
+  useEffect(() => { opsRef.current = ops; }, [ops]);
+  useEffect(() => { addDigitsRef.current = addDigits; }, [addDigits]);
+  useEffect(() => { mulDigitsRef.current = mulDigits; }, [mulDigits]);
+  useEffect(() => { modeRef.current = trainingMode; }, [trainingMode]);
+  useEffect(() => { solvedRef.current = solved; }, [solved]);
+  useEffect(() => { pastSessionsRef.current = pastSessions; }, [pastSessions]);
+  useEffect(() => { improveDigitSizeRef.current = improveDigitSize; }, [improveDigitSize]);
+  useEffect(() => { baselineMsRef.current = baselineMs; }, [baselineMs]);
+  useEffect(() => { selectedCellsRef.current = selectedCells; }, [selectedCells]);
+
+  const canImprove = selectedCells.size > 0;
+
+  const spawnNext = useCallback((h, lastKey) => {
+    let p;
+    if (modeRef.current === "improve") {
+      const cells = [...selectedCellsRef.current];
+      if (cells.length > 0) {
+        const grid = computeImproveGrid(h, improveDigitSizeRef.current);
+        const weighted = cells.map(ck => {
+          const [op, col] = ck.split(":");
+          const data = grid[op]?.[col];
+          const w = data?.count >= MIN_CELL_PROBLEMS ? Math.max(data.median / baselineMsRef.current, 0.3) : 1;
+          return { op, col, weight: w };
+        });
+        const total = weighted.reduce((s, c) => s + c.weight, 0);
+        let r = Math.random() * total, chosen = weighted[weighted.length - 1];
+        for (const c of weighted) { r -= c.weight; if (r <= 0) { chosen = c; break; } }
+        p = generateForCell(chosen.op, chosen.col, improveDigitSizeRef.current, lastKey);
+      }
+      if (!p) p = weightedProblem(opsRef.current, h, lastKey, addDigitsRef.current, mulDigitsRef.current);
+    } else {
+      p = weightedProblem(opsRef.current, h, lastKey, addDigitsRef.current, mulDigitsRef.current);
+    }
+    setCurrent(p);
+    problemStartRef.current = Date.now();
+    setInput("");
+  }, []);
+
+  const finishSession = useCallback((finalSolved) => {
+    clearInterval(timerRef.current);
+    const sAvg = finalSolved.length ? arrAvg(finalSolved.map(s => s.ms)) : 0;
+    const session = { date: Date.now(), solved: finalSolved, avgMs: sAvg, bucketStats: computeSessionBucketStats(finalSolved) };
+    const updated = [session, ...pastSessionsRef.current].slice(0, 20);
+    saveSessions(updated);
+    setPastSessions(updated);
+    pastSessionsRef.current = updated;
+    setScreen("results");
+  }, []);
+
+  const startSession = useCallback(() => {
+    if (trainingMode === "train" && !ops.length) return;
+    if (trainingMode === "improve" && !canImprove) return;
+    clearInterval(timerRef.current);
+    setSolved([]); solvedRef.current = [];
+    setTimeLeft(duration);
+    setFlash(false);
+    spawnNext(histRef.current, null);
+    setScreen("session");
+    setTimeout(() => inputRef.current?.focus(), 50);
+  }, [ops, trainingMode, canImprove, spawnNext, duration, finishSession]);
+
+  useEffect(() => {
+    if (screen !== "session") return;
+    timerRef.current = setInterval(() => {
+      setTimeLeft(prev => {
+        if (prev <= 1) { finishSession(solvedRef.current); return 0; }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timerRef.current);
+  }, [screen, finishSession]);
+
+  const handleInput = useCallback((e) => {
+    const val = e.target.value.replace(/[^0-9-]/g, "");
+    setInput(val);
+    if (!current) return;
+    if (parseInt(val, 10) === current.answer) {
+      const ms = Date.now() - problemStartRef.current;
+      const newH = recordTime(histRef.current, current.key, ms);
+      histRef.current = newH; setHistory(newH); saveHistory(newH);
+      const next = [...solvedRef.current, { ...current, ms }];
+      solvedRef.current = next; setSolved(next);
+      setFlash(true);
+      setTimeout(() => { setFlash(false); spawnNext(newH, current.key); inputRef.current?.focus(); }, 0);
+    }
+  }, [current, spawnNext]);
+
+  const toggleOp = op => setOps(prev => prev.includes(op) ? (prev.length > 1 ? prev.filter(o => o !== op) : prev) : [...prev, op]);
+
+  const mm = String(Math.floor(timeLeft / 60)).padStart(2, "0");
+  const ss = String(timeLeft % 60).padStart(2, "0");
+  const urgent = timeLeft <= 10;
+  const avgMs = solved.length ? arrAvg(solved.map(s => s.ms)) : 0;
+  const sectionLabel = { fontSize: 10, letterSpacing: "0.14em", textTransform: "uppercase", color: t.labelText };
+
+  const dynCss = `
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&display=swap');
+    * { box-sizing: border-box; } body { margin: 0; background: ${t.bg}; }
+    .fadeIn { animation: fadeIn 0.2s ease; }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
+    .pulse { animation: pulse 0.65s ease infinite; }
+    @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.35;} }
+    .actionBtn:hover { opacity: 0.82; }
+    .sessionRow:hover { background: ${t.sessionRowHover} !important; }
+    input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }
+    .vertSlider { writing-mode: vertical-lr; cursor: pointer; accent-color: ${t.checkBorder}; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: ${t.scrollTrack}; }
+    ::-webkit-scrollbar-thumb { background: ${t.scrollThumb}; }
+  `;
+
+  const wrap = { minHeight: "100vh", background: t.bg, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'IBM Plex Mono', monospace", color: t.text, padding: "24px 16px", transition: "background 0.25s, color 0.25s" };
+  const card = { width: "100%", maxWidth: 460, display: "flex", flexDirection: "column", gap: 26 };
+
+  return (
+    <div style={wrap}>
+      <style>{dynCss}</style>
+      <button onClick={() => setLightMode(l => !l)} style={{ position: "fixed", top: 16, right: 16, background: t.toggleBg, border: "none", borderRadius: 8, width: 36, height: 36, fontSize: 16, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>{t.toggleIcon}</button>
+
+      {/* ── HOME ── */}
+      {screen === "home" && (
+        <div style={card} className="fadeIn">
+          <div>
+            <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: "-0.02em", color: t.logoText }}>⊕ arithmetica</div>
+            <p style={{ margin: "5px 0 0", fontSize: 12, color: t.subText }}>weighted by your solve time</p>
+          </div>
+
+          <PillToggle value={trainingMode} options={MODE_OPTIONS} onChange={setTrainingMode} t={t} />
+
+          {trainingMode !== "scores" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={sectionLabel}>Duration</div>
+            <SegmentedControl options={DURATION_OPTIONS} value={duration} onChange={setDuration} t={t} />
+          </div>
+          )}
+
+          {trainingMode === "train" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={sectionLabel}>Operations</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                {/* Addition / Subtraction */}
+                {[
+                  { sym: "+", label: "Addition" },
+                  { sym: "−", label: "Subtraction" },
+                ].map(({ sym, label }) => (
+                  <OpRow key={sym} symbol={sym} label={label} active={ops.includes(sym)} onToggle={() => toggleOp(sym)} t={t}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <DigitPicker value={addDigits[0]} onChange={v => setAddDigits([v, addDigits[1]])} t={t} disabled={!ops.includes(sym)} />
+                      <span style={{ fontSize: 11, color: t.labelText }}>{sym}</span>
+                      <DigitPicker value={addDigits[1]} onChange={v => setAddDigits([addDigits[0], v])} t={t} disabled={!ops.includes(sym)} />
+                    </div>
+                  </OpRow>
+                ))}
+                {/* Multiplication / Division */}
+                {[
+                  { sym: "×", label: "Multiplication" },
+                  { sym: "÷", label: "Division" },
+                ].map(({ sym, label }) => (
+                  <OpRow key={sym} symbol={sym} label={label} active={ops.includes(sym)} onToggle={() => toggleOp(sym)} t={t}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <DigitPicker value={mulDigits[0]} onChange={v => setMulDigits([v, mulDigits[1]])} t={t} disabled={!ops.includes(sym)} />
+                      <span style={{ fontSize: 11, color: t.labelText }}>{sym}</span>
+                      <DigitPicker value={mulDigits[1]} onChange={v => setMulDigits([mulDigits[0], v])} t={t} disabled={!ops.includes(sym)} />
+                    </div>
+                  </OpRow>
+                ))}
+              </div>
+              <p style={{ margin: 0, fontSize: 10, color: t.labelText, letterSpacing: "0.03em" }}>
+                +/− share digit settings · ×/÷ share digit settings
+              </p>
+            </div>
+          ) : trainingMode === "improve" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <InfoBox t={t}>
+                Select cells to drill. Colors show your median time vs the baseline — green means faster, red means slower. Slide up to tighten the baseline (harder target), down to relax it. Grey cells need at least {MIN_CELL_PROBLEMS} answers to show data.
+              </InfoBox>
+
+              {/* Digit size */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={sectionLabel}>Digit size</div>
+                <SegmentedControl options={[{label:"single",value:1},{label:"double",value:2},{label:"triple",value:3}]} value={improveDigitSize} onChange={setImproveDigitSize} t={t} />
+              </div>
+
+              {/* Slider + Grid */}
+              <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                {/* Vertical baseline slider */}
+                <div style={{ display: "flex", flexDirection: "row", gap: 6, flexShrink: 0, alignItems: "stretch" }}>
+                  {/* Slider track */}
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, paddingTop: 2 }}>
+                    <span style={{ fontSize: 8, color: t.labelText, letterSpacing: "0.06em", textTransform: "uppercase", textAlign: "center", lineHeight: 1.3 }}>how ready<br/>are you</span>
+                    <input type="range" min={0} max={8000} step={100} value={baselineMs}
+                      onChange={e => setBaselineMs(+e.target.value)}
+                      className="vertSlider"
+                      style={{ height: 160, width: 22 }} />
+                    <span style={{ fontSize: 10, fontWeight: 700, color: t.subText, fontVariantNumeric: "tabular-nums" }}>{(baselineMs/1000).toFixed(1)}s</span>
+                  </div>
+                  {/* Skill level labels */}
+                  <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", paddingTop: 22, paddingBottom: 16 }}>
+                    {[
+                      { ms: 500,  label: "Jane Street" },
+                      { ms: 1500, label: "Citadel" },
+                      { ms: 3000, label: "Two Sigma" },
+                      { ms: 5000, label: "Optiver" },
+                      { ms: 7500, label: "intern" },
+                    ].map(({ ms, label }) => {
+                      const active = Math.abs(baselineMs - ms) < 600;
+                      return (
+                        <button key={label} onClick={() => setBaselineMs(ms)}
+                          style={{ background: "none", border: "none", cursor: "pointer", padding: 0, textAlign: "left", fontFamily: "inherit" }}>
+                          <span style={{ fontSize: 9, color: active ? t.checkBorder : t.labelText, fontWeight: active ? 700 : 400, letterSpacing: "0.04em", transition: "color 0.15s" }}>
+                            {label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {/* Grid */}
+                <div style={{ flex: 1 }}>
+                  <ImproveGrid
+                    history={history} digitSize={improveDigitSize} baselineMs={baselineMs}
+                    selectedCells={selectedCells}
+                    onToggleCell={key => setSelectedCells(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; })}
+                    onToggleRow={(op, select) => setSelectedCells(prev => {
+                      const n = new Set(prev);
+                      IMPROVE_COLS[op].forEach(col => select ? n.add(`${op}:${col}`) : n.delete(`${op}:${col}`));
+                      return n;
+                    })}
+                    t={t} light={lightMode}
+                    pastSessions={pastSessions}
+                    onViewSession={s => { setViewingSession(s); setScreen("results"); }} />
+                </div>
+              </div>
+
+              {selectedCells.size === 0 && (
+                <p style={{ margin: 0, fontSize: 11, color: "#f87171" }}>select at least one cell to start</p>
+              )}
+            </div>
+          ) : null}
+
+          {trainingMode === "scores" && (
+            <ScoresTab pastSessions={pastSessions} t={t} onViewSession={s => { setViewingSession(s); setScreen("results"); }} />
+          )}
+
+          {pastSessions.length > 0 && trainingMode !== "scores" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <button onClick={() => setShowPast(s => !s)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "none", border: "none", cursor: "pointer", padding: 0, fontFamily: "inherit", width: "100%" }}>
+                <div style={sectionLabel}>previous sessions ({pastSessions.length})</div>
+                <span style={{ fontSize: 12, color: t.subText, display: "inline-block", transform: showPast ? "rotate(180deg)" : "none", transition: "transform 0.2s" }}>▾</span>
+              </button>
+              {showPast && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {pastSessions.map((s, i) => (
+                    <button key={i} className="sessionRow" onClick={() => { setViewingSession(s); setScreen("pastSession"); }}
+                      style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 12px", background: t.sessionRowBg, border: `1px solid ${t.rowBorder}`, borderRadius: 5, cursor: "pointer", fontFamily: "inherit", textAlign: "left", transition: "background 0.12s", width: "100%" }}>
+                      <div style={{ flex: 1 }}>
+                        <span style={{ fontSize: 12, color: t.text, fontWeight: 600 }}>{new Date(s.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+                        <span style={{ fontSize: 11, color: t.subText, marginLeft: 6 }}>{new Date(s.date).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>
+                      </div>
+                      <span style={{ fontSize: 11, color: t.subText }}>{s.solved.length} solved</span>
+                      <span style={{ fontSize: 12, color: timeColor(s.avgMs), fontWeight: 700, minWidth: 44, textAlign: "right" }}>{fmtTime(s.avgMs)}</span>
+                      <span style={{ fontSize: 11, color: t.subText }}>→</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {trainingMode !== "scores" && (
+          <button className="actionBtn" onClick={startSession}
+            disabled={trainingMode === "improve" && selectedCells.size === 0}
+            style={{ padding: "13px 22px", background: trainingMode === "improve" && selectedCells.size === 0 ? t.rowBorder : t.startBtnBg, color: trainingMode === "improve" && selectedCells.size === 0 ? t.labelText : t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: trainingMode === "improve" && selectedCells.size === 0 ? "not-allowed" : "pointer", letterSpacing: "0.02em" }}>
+            start →
+          </button>
+          )}
+        </div>
+      )}
+
+      {/* ── SESSION ── */}
+      {screen === "session" && current && (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16, width: "100%", maxWidth: 460 }} className="fadeIn">
+          <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
+            <button onClick={() => finishSession(solvedRef.current)} className="actionBtn"
+              style={{ background: "none", border: `1px solid ${t.rowBorder}`, cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 700, color: t.subText, padding: "6px 14px", borderRadius: 6, letterSpacing: "0.04em" }}>
+              ✕ end
+            </button>
+            <span className={urgent ? "pulse" : ""} style={{ fontSize: 32, fontWeight: 700, fontVariantNumeric: "tabular-nums", letterSpacing: "-0.02em", color: urgent ? t.timerUrgent : t.timerColor, transition: "color 0.4s" }}>{mm}:{ss}</span>
+            <span style={{ fontSize: 13, color: t.solvedColor, letterSpacing: "0.06em" }}>{solved.length} solved</span>
+          </div>
+          {/* Full-width background bar behind the question */}
+          <div style={{ width: "calc(100% + 32px)", marginLeft: -16, display: "flex", alignItems: "center", justifyContent: "center", background: t.rowBg, padding: "18px 16px" }}>
+            <div style={{ fontSize: "clamp(40px, 10vw, 70px)", fontWeight: 700, letterSpacing: "-0.03em", wordSpacing: "-0.1em", color: t.equationText, textAlign: "center" }}>{current.display}</div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
+            <input ref={inputRef} value={input} onChange={handleInput}
+              style={{ background: "transparent", border: "none", borderBottom: `2px solid ${t.inputBorder}`, color: t.inputText, fontSize: 44, fontWeight: 700, fontFamily: "inherit", width: 150, textAlign: "center", outline: "none", caretColor: t.inputCaret }}
+              inputMode="numeric" autoComplete="off" placeholder="?" />
+          </div>
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "center", maxWidth: 380 }}>
+            {solved.map((s, i) => <div key={i} style={{ width: 8, height: 8, borderRadius: 2, background: dotColor(s.ms) || t.dotEmpty }} />)}
+            <div style={{ width: 8, height: 8, borderRadius: 2, background: t.dotActive, boxShadow: `0 0 5px ${t.dotActive}88` }} />
+          </div>
+        </div>
+      )}
+
+      {/* ── RESULTS ── */}
+      {screen === "results" && (
+        <div style={card} className="fadeIn">
+          <ResultsPanel solved={solved} avgMs={avgMs} pastSessions={pastSessions} history={history} t={t} sectionLabel={sectionLabel} onBack={() => setScreen("home")} onAgain={startSession} />
+        </div>
+      )}
+
+      {/* ── PAST SESSION ── */}
+      {screen === "pastSession" && viewingSession && (
+        <div style={card} className="fadeIn">
+          <ResultsPanel solved={viewingSession.solved} sessionDate={viewingSession.date} avgMs={viewingSession.avgMs} pastSessions={pastSessions} history={history} t={t} sectionLabel={sectionLabel} onBack={() => setScreen("home")} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
