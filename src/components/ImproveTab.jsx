@@ -81,14 +81,20 @@ export default function ImproveTab({ user, t, onStartDrill }) {
         {visible.map((spot, i) => (
           <div key={spot.problem_key} style={{
             display: "flex", alignItems: "center", gap: 10, padding: "8px 10px",
-            borderRadius: 5, background: i < 3 ? (t.bg === "#0a0a0a" ? "#1a0a0a" : "#fff5f5") : "transparent",
-            border: `1px solid ${i < 3 ? "#f8717120" : "transparent"}`,
+            borderRadius: 5, background: i < 3 ? (t.bg === "#0a0a0a" ? "#1a1508" : "#fdf6e3") : "transparent",
+            border: `1px solid ${i < 3 ? (t.bg === "#0a0a0a" ? "#f0c04020" : "#e0d0a040") : "transparent"}`,
           }}>
             <span style={{ fontSize: 10, color: t.labelText, width: 20, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{i + 1}</span>
             <span style={{ fontSize: 14, fontWeight: 600, color: t.text, flex: 1, fontVariantNumeric: "tabular-nums" }}>{spot.problem_key}</span>
             <SpeedBar ms={spot.avg_ms} maxMs={maxMs} t={t} />
-            <span style={{ fontSize: 13, fontWeight: 700, color: timeColor(spot.avg_ms), minWidth: 48, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtTime(Math.round(spot.avg_ms))}</span>
-            <span style={{ fontSize: 9, color: t.labelText, minWidth: 20, textAlign: "right" }}>×{spot.count}</span>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", minWidth: 48 }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: timeColor(spot.avg_ms), fontVariantNumeric: "tabular-nums" }}>{fmtTime(Math.round(spot.avg_ms))}</span>
+              <span style={{ fontSize: 8, color: t.labelText }}>avg time</span>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", minWidth: 28 }}>
+              <span style={{ fontSize: 11, color: t.labelText, fontVariantNumeric: "tabular-nums" }}>{spot.count}</span>
+              <span style={{ fontSize: 8, color: t.labelText }}>seen</span>
+            </div>
           </div>
         ))}
       </div>

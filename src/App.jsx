@@ -202,6 +202,8 @@ export default function App() {
     @keyframes fadeIn { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
     .pulse { animation: pulse 0.65s ease infinite; }
     @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.35;} }
+    .scoreReveal { animation: scoreReveal 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes scoreReveal { 0% { opacity:0; transform:scale(0.5); } 100% { opacity:1; transform:scale(1); } }
     .actionBtn:hover { opacity: 0.82; }
     .sessionRow:hover { background: ${t.sessionRowHover} !important; }
     input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }

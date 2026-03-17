@@ -165,6 +165,22 @@ export async function getUserHighScores(userId) {
   return map;
 }
 
+export async function getBestScores() {
+  const ops = ["+", "−", "×", "÷"];
+  const digits = [1, 2, 3];
+  const map = {};
+  for (const op of ops) {
+    for (const d of digits) {
+      const { data } = await supabase
+        .from("high_scores").select("score, display_name")
+        .eq("op", op).eq("digit_size", d)
+        .order("score", { ascending: false }).limit(1);
+      if (data && data.length > 0) map[`${op}:${d}`] = data[0];
+    }
+  }
+  return map;
+}
+
 export async function getDisplayName() {
   const { data: { user } } = await supabase.auth.getUser();
   return user?.user_metadata?.display_name || "anonymous";
