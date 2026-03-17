@@ -1,1 +1,20 @@
 arithmetica-key.pem
+echo "node_modules
+dist
+.DS_Store" > .gitignore
+```
+
+Your folder should now look like:
+```
+arithmetica/
+├── .gitignore
+├── arithmetica-key.pem    (existing - add to .gitignore too!)
+├── arithmetica.html       (old file, can delete later)
+├── index.html             (Vite entry point)
+├── package.json
+├── vite.config.js
+└── src/
+    ├── main.jsx
+    ├── App.jsx
+    ├── lib/
+    └── components/
