@@ -5,6 +5,7 @@ export default function AuthScreen({ t, onAuth }) {
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -15,7 +16,11 @@ export default function AuthScreen({ t, onAuth }) {
         const { error: err } = await supabase.auth.signInWithPassword({ email, password });
         if (err) throw err;
       } else {
-        const { data, error: err } = await supabase.auth.signUp({ email, password });
+        if (!displayName.trim()) { setError("pick a display name"); setLoading(false); return; }
+        const { data, error: err } = await supabase.auth.signUp({
+          email, password,
+          options: { data: { display_name: displayName.trim() } }
+        });
         if (err) throw err;
         if (data.user && !data.session) { setError("Check your email to confirm your account, then log in."); setLoading(false); return; }
       }
@@ -32,6 +37,11 @@ export default function AuthScreen({ t, onAuth }) {
         <p style={{ margin: "5px 0 0", fontSize: 12, color: t.subText }}>{isLogin ? "welcome back" : "create your account"}</p>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "20px", background: t.authBg, borderRadius: 10, border: `1px solid ${t.authBorder}` }}>
+        {!isLogin && (
+          <input type="text" placeholder="display name (shown on leaderboard)" value={displayName}
+            onChange={e => setDisplayName(e.target.value)} style={inputStyle}
+            onKeyDown={e => e.key === "Enter" && handleSubmit()} maxLength={20} />
+        )}
         <input type="email" placeholder="email" value={email} onChange={e => setEmail(e.target.value)} style={inputStyle} onKeyDown={e => e.key === "Enter" && handleSubmit()} />
         <input type="password" placeholder="password" value={password} onChange={e => setPassword(e.target.value)} style={inputStyle} onKeyDown={e => e.key === "Enter" && handleSubmit()} />
         {error && <p style={{ margin: 0, fontSize: 12, color: "#f87171" }}>{error}</p>}

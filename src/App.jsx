@@ -4,16 +4,15 @@ import { loadHistory, saveHistory, loadSessions, saveSessions } from './lib/stor
 import { makeTheme } from './lib/theme.js';
 import { loadSessionsFromSupabase, reconstructHistoryFromSessions, saveSessionToSupabase, migrateLocalToSupabase } from './lib/supabaseData.js';
 import {
-  arrAvg, fmtTime, timeColor, dotColor, computeSessionBucketStats, computeImproveGrid,
-  recordTime, weightedProblem, generateForCell,
-  IMPROVE_COLS, MIN_CELL_PROBLEMS,
+  arrAvg, fmtTime, timeColor, dotColor, computeSessionBucketStats,
+  recordTime, weightedProblem, makeProblem, parseKey,
 } from './lib/math.js';
 
 import AuthScreen from './components/AuthScreen.jsx';
 import ResultsPanel from './components/ResultsPanel.jsx';
-import ImproveGrid from './components/ImproveGrid.jsx';
-import ScoresTab from './components/ScoresTab.jsx';
-import { PillToggle, DigitPicker, OpRow, SegmentedControl, InfoBox } from './components/UI.jsx';
+import ImproveTab from './components/ImproveTab.jsx';
+import Leaderboard from './components/Leaderboard.jsx';
+import { PillToggle, DigitPicker, OpRow, SegmentedControl } from './components/UI.jsx';
 
 const DURATION_OPTIONS = [
   { label: "30s", value: 30 }, { label: "1 min", value: 60 },
@@ -37,9 +36,6 @@ export default function App() {
   const [addDigits, setAddDigits] = useState([[1], [1]]);
   const [mulDigits, setMulDigits] = useState([[1], [1]]);
   const [duration, setDuration] = useState(120);
-  const [improveDigitSize, setImproveDigitSize] = useState(1);
-  const [baselineMs, setBaselineMs] = useState(3000);
-  const [selectedCells, setSelectedCells] = useState(new Set());
 
   const [current, setCurrent] = useState(null);
   const [input, setInput] = useState("");
@@ -53,17 +49,16 @@ export default function App() {
   const addDigitsRef = useRef(addDigits);
   const mulDigitsRef = useRef(mulDigits);
   const modeRef = useRef("train");
-  const improveDigitSizeRef = useRef(1);
-  const baselineMsRef = useRef(3000);
-  const selectedCellsRef = useRef(new Set());
   const inputRef = useRef(null);
   const timerRef = useRef(null);
   const solvedRef = useRef([]);
   const userRef = useRef(null);
   const durationRef = useRef(120);
+  const weakSpotsRef = useRef([]);
 
   const t = makeTheme(lightMode);
 
+  // ── Auth ────────────────────────────────────────────────────────────────────
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       const u = session?.user || null;
@@ -96,7 +91,6 @@ export default function App() {
   };
 
   const skipAuth = () => { doLoadFromLocal(); setScreen("home"); setSyncStatus("offline"); };
-
   const handleLogout = async () => { await supabase.auth.signOut(); setUser(null); userRef.current = null; setSyncStatus("offline"); setScreen("auth"); };
 
   useEffect(() => { opsRef.current = ops; }, [ops]);
@@ -105,32 +99,41 @@ export default function App() {
   useEffect(() => { modeRef.current = trainingMode; }, [trainingMode]);
   useEffect(() => { solvedRef.current = solved; }, [solved]);
   useEffect(() => { pastSessionsRef.current = pastSessions; }, [pastSessions]);
-  useEffect(() => { improveDigitSizeRef.current = improveDigitSize; }, [improveDigitSize]);
-  useEffect(() => { baselineMsRef.current = baselineMs; }, [baselineMs]);
-  useEffect(() => { selectedCellsRef.current = selectedCells; }, [selectedCells]);
   useEffect(() => { durationRef.current = duration; }, [duration]);
 
-  const canImprove = selectedCells.size > 0;
-
+  // ── Problem spawning ────────────────────────────────────────────────────────
   const spawnNext = useCallback((h, lastKey) => {
     let p;
-    if (modeRef.current === "improve") {
-      const cells = [...selectedCellsRef.current];
-      if (cells.length > 0) {
-        const grid = computeImproveGrid(h, improveDigitSizeRef.current);
-        const weighted = cells.map(ck => { const [op, col] = ck.split(":"); const data = grid[op]?.[col]; const w = data?.count >= MIN_CELL_PROBLEMS ? Math.max(data.median / baselineMsRef.current, 0.3) : 1; return { op, col, weight: w }; });
-        const total = weighted.reduce((s, c) => s + c.weight, 0);
-        let r = Math.random() * total, chosen = weighted[weighted.length - 1];
-        for (const c of weighted) { r -= c.weight; if (r <= 0) { chosen = c; break; } }
-        p = generateForCell(chosen.op, chosen.col, improveDigitSizeRef.current, lastKey);
+    if (modeRef.current === "improve" && weakSpotsRef.current.length > 0) {
+      // Pick from weak spots, weighted by avg_ms
+      const spots = weakSpotsRef.current;
+      const weights = spots.map(s => s.avg_ms);
+      const total = weights.reduce((a, b) => a + b, 0);
+      let r = Math.random() * total;
+      for (let i = 0; i < spots.length; i++) {
+        r -= weights[i];
+        if (r <= 0) {
+          const parsed = parseKey(spots[i].problem_key);
+          if (parsed && spots[i].problem_key !== lastKey) {
+            p = makeProblem(parsed.a, parsed.op, parsed.b);
+            break;
+          }
+        }
       }
-      if (!p) p = weightedProblem(opsRef.current, h, lastKey, addDigitsRef.current, mulDigitsRef.current);
-    } else {
+      // Fallback: pick random from weak spots
+      if (!p) {
+        const spot = spots[Math.floor(Math.random() * spots.length)];
+        const parsed = parseKey(spot.problem_key);
+        if (parsed) p = makeProblem(parsed.a, parsed.op, parsed.b);
+      }
+    }
+    if (!p) {
       p = weightedProblem(opsRef.current, h, lastKey, addDigitsRef.current, mulDigitsRef.current);
     }
     setCurrent(p); problemStartRef.current = Date.now(); setInput("");
   }, []);
 
+  // ── Session lifecycle ───────────────────────────────────────────────────────
   const finishSession = useCallback((finalSolved) => {
     clearInterval(timerRef.current);
     const sAvg = finalSolved.length ? arrAvg(finalSolved.map(s => s.ms)) : 0;
@@ -145,14 +148,25 @@ export default function App() {
 
   const startSession = useCallback(() => {
     if (trainingMode === "train" && !ops.length) return;
-    if (trainingMode === "improve" && !canImprove) return;
     clearInterval(timerRef.current);
     setSolved([]); solvedRef.current = [];
     setTimeLeft(duration);
     spawnNext(histRef.current, null);
     setScreen("session");
     setTimeout(() => inputRef.current?.focus(), 50);
-  }, [ops, trainingMode, canImprove, spawnNext, duration]);
+  }, [ops, trainingMode, spawnNext, duration]);
+
+  const startImproveDrill = useCallback((weakSpots) => {
+    weakSpotsRef.current = weakSpots;
+    modeRef.current = "improve";
+    clearInterval(timerRef.current);
+    setSolved([]); solvedRef.current = [];
+    setTimeLeft(60); // always 60s for improve
+    durationRef.current = 60;
+    spawnNext(histRef.current, null);
+    setScreen("session");
+    setTimeout(() => inputRef.current?.focus(), 50);
+  }, [spawnNext]);
 
   useEffect(() => {
     if (screen !== "session") return;
@@ -191,7 +205,6 @@ export default function App() {
     .actionBtn:hover { opacity: 0.82; }
     .sessionRow:hover { background: ${t.sessionRowHover} !important; }
     input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }
-    .vertSlider { writing-mode: vertical-lr; cursor: pointer; accent-color: ${t.checkBorder}; }
     ::-webkit-scrollbar { width: 4px; }
     ::-webkit-scrollbar-track { background: ${t.scrollTrack}; }
     ::-webkit-scrollbar-thumb { background: ${t.scrollThumb}; }
@@ -209,6 +222,7 @@ export default function App() {
 
       {screen === "auth" && <AuthScreen t={t} onAuth={skipAuth} />}
 
+      {/* ── HOME ── */}
       {screen === "home" && (
         <div style={card} className="fadeIn">
           <div>
@@ -220,70 +234,61 @@ export default function App() {
                   : <button onClick={() => setScreen("auth")} style={{ background: "none", border: `1px solid ${t.rowBorder}`, borderRadius: 5, padding: "4px 10px", fontFamily: "inherit", fontSize: 10, color: t.subText, cursor: "pointer" }}>log in</button>}
               </div>
             </div>
-            <p style={{ margin: "5px 0 0", fontSize: 12, color: t.subText }}>weighted by your solve time{user && <span style={{ marginLeft: 6, fontSize: 10, color: t.labelText }}>· {user.email}</span>}</p>
+            <p style={{ margin: "5px 0 0", fontSize: 12, color: t.subText }}>weighted by your solve time{user && <span style={{ marginLeft: 6, fontSize: 10, color: t.labelText }}>· {user.user_metadata?.display_name || user.email}</span>}</p>
           </div>
 
           <PillToggle value={trainingMode} options={MODE_OPTIONS} onChange={setTrainingMode} t={t} />
 
-          {trainingMode !== "scores" && <div style={{ display: "flex", flexDirection: "column", gap: 10 }}><div style={sectionLabel}>Duration</div><SegmentedControl options={DURATION_OPTIONS} value={duration} onChange={setDuration} t={t} /></div>}
-
-          {trainingMode === "train" ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={sectionLabel}>Operations</div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                {[{ sym: "+", label: "Addition" }, { sym: "−", label: "Subtraction" }].map(({ sym, label }) => (
-                  <OpRow key={sym} symbol={sym} label={label} active={ops.includes(sym)} onToggle={() => toggleOp(sym)} t={t}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <DigitPicker value={addDigits[0]} onChange={v => setAddDigits([v, addDigits[1]])} t={t} disabled={!ops.includes(sym)} />
-                      <span style={{ fontSize: 11, color: t.labelText }}>{sym}</span>
-                      <DigitPicker value={addDigits[1]} onChange={v => setAddDigits([addDigits[0], v])} t={t} disabled={!ops.includes(sym)} />
-                    </div>
-                  </OpRow>
-                ))}
-                {[{ sym: "×", label: "Multiplication" }, { sym: "÷", label: "Division" }].map(({ sym, label }) => (
-                  <OpRow key={sym} symbol={sym} label={label} active={ops.includes(sym)} onToggle={() => toggleOp(sym)} t={t}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <DigitPicker value={mulDigits[0]} onChange={v => setMulDigits([v, mulDigits[1]])} t={t} disabled={!ops.includes(sym)} />
-                      <span style={{ fontSize: 11, color: t.labelText }}>{sym}</span>
-                      <DigitPicker value={mulDigits[1]} onChange={v => setMulDigits([mulDigits[0], v])} t={t} disabled={!ops.includes(sym)} />
-                    </div>
-                  </OpRow>
-                ))}
+          {/* ── TRAIN TAB ── */}
+          {trainingMode === "train" && (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={sectionLabel}>Duration</div>
+                <SegmentedControl options={DURATION_OPTIONS} value={duration} onChange={setDuration} t={t} />
               </div>
-              <p style={{ margin: 0, fontSize: 10, color: t.labelText }}>+/− share digit settings · ×/÷ share digit settings</p>
-            </div>
-          ) : trainingMode === "improve" ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <InfoBox t={t}>Select cells to drill. Colors show your median time vs the baseline — green means faster, red means slower. Grey cells need at least {MIN_CELL_PROBLEMS} answers to show data.</InfoBox>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><div style={sectionLabel}>Digit size</div><SegmentedControl options={[{label:"single",value:1},{label:"double",value:2},{label:"triple",value:3}]} value={improveDigitSize} onChange={setImproveDigitSize} t={t} /></div>
-              <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-                <div style={{ display: "flex", flexDirection: "row", gap: 6, flexShrink: 0, alignItems: "stretch" }}>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, paddingTop: 2 }}>
-                    <span style={{ fontSize: 8, color: t.labelText, textTransform: "uppercase", textAlign: "center", lineHeight: 1.3 }}>how ready<br/>are you</span>
-                    <input type="range" min={0} max={8000} step={100} value={baselineMs} onChange={e => setBaselineMs(+e.target.value)} className="vertSlider" style={{ height: 160, width: 22 }} />
-                    <span style={{ fontSize: 10, fontWeight: 700, color: t.subText, fontVariantNumeric: "tabular-nums" }}>{(baselineMs/1000).toFixed(1)}s</span>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", paddingTop: 22, paddingBottom: 16 }}>
-                    {[{ ms: 500, label: "Jane Street" }, { ms: 1500, label: "Citadel" }, { ms: 3000, label: "Two Sigma" }, { ms: 5000, label: "Optiver" }, { ms: 7500, label: "intern" }].map(({ ms, label }) => {
-                      const active = Math.abs(baselineMs - ms) < 600;
-                      return <button key={label} onClick={() => setBaselineMs(ms)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0, textAlign: "left", fontFamily: "inherit" }}><span style={{ fontSize: 9, color: active ? t.checkBorder : t.labelText, fontWeight: active ? 700 : 400 }}>{label}</span></button>;
-                    })}
-                  </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={sectionLabel}>Operations</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                  {[{ sym: "+", label: "Addition" }, { sym: "−", label: "Subtraction" }].map(({ sym, label }) => (
+                    <OpRow key={sym} symbol={sym} label={label} active={ops.includes(sym)} onToggle={() => toggleOp(sym)} t={t}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <DigitPicker value={addDigits[0]} onChange={v => setAddDigits([v, addDigits[1]])} t={t} disabled={!ops.includes(sym)} />
+                        <span style={{ fontSize: 11, color: t.labelText }}>{sym}</span>
+                        <DigitPicker value={addDigits[1]} onChange={v => setAddDigits([addDigits[0], v])} t={t} disabled={!ops.includes(sym)} />
+                      </div>
+                    </OpRow>
+                  ))}
+                  {[{ sym: "×", label: "Multiplication" }, { sym: "÷", label: "Division" }].map(({ sym, label }) => (
+                    <OpRow key={sym} symbol={sym} label={label} active={ops.includes(sym)} onToggle={() => toggleOp(sym)} t={t}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <DigitPicker value={mulDigits[0]} onChange={v => setMulDigits([v, mulDigits[1]])} t={t} disabled={!ops.includes(sym)} />
+                        <span style={{ fontSize: 11, color: t.labelText }}>{sym}</span>
+                        <DigitPicker value={mulDigits[1]} onChange={v => setMulDigits([mulDigits[0], v])} t={t} disabled={!ops.includes(sym)} />
+                      </div>
+                    </OpRow>
+                  ))}
                 </div>
-                <div style={{ flex: 1 }}>
-                  <ImproveGrid history={history} digitSize={improveDigitSize} baselineMs={baselineMs} selectedCells={selectedCells}
-                    onToggleCell={key => setSelectedCells(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; })}
-                    onToggleRow={(op, select) => setSelectedCells(prev => { const n = new Set(prev); IMPROVE_COLS[op].forEach(col => select ? n.add(`${op}:${col}`) : n.delete(`${op}:${col}`)); return n; })}
-                    t={t} light={lightMode} pastSessions={pastSessions} onViewSession={s => { setViewingSession(s); setScreen("results"); }} />
-                </div>
+                <p style={{ margin: 0, fontSize: 10, color: t.labelText }}>+/− share digit settings · ×/÷ share digit settings</p>
               </div>
-              {selectedCells.size === 0 && <p style={{ margin: 0, fontSize: 11, color: "#f87171" }}>select at least one cell to start</p>}
-            </div>
-          ) : null}
+              <button className="actionBtn" onClick={() => { modeRef.current = "train"; startSession(); }}
+                style={{ padding: "13px 22px", background: t.startBtnBg, color: t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
+                start →
+              </button>
+            </>
+          )}
 
-          {trainingMode === "scores" && <ScoresTab pastSessions={pastSessions} t={t} />}
+          {/* ── IMPROVE TAB ── */}
+          {trainingMode === "improve" && (
+            <ImproveTab user={user} t={t} onStartDrill={startImproveDrill} />
+          )}
 
-          {pastSessions.length > 0 && trainingMode !== "scores" && (
+          {/* ── SCORES TAB ── */}
+          {trainingMode === "scores" && (
+            <Leaderboard user={user} t={t} />
+          )}
+
+          {/* ── PAST SESSIONS ── */}
+          {pastSessions.length > 0 && trainingMode === "train" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <button onClick={() => setShowPast(s => !s)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "none", border: "none", cursor: "pointer", padding: 0, fontFamily: "inherit", width: "100%" }}>
                 <div style={sectionLabel}>previous sessions ({pastSessions.length})</div>
@@ -307,30 +312,35 @@ export default function App() {
               )}
             </div>
           )}
-
-          {trainingMode !== "scores" && (
-            <button className="actionBtn" onClick={startSession} disabled={trainingMode === "improve" && selectedCells.size === 0}
-              style={{ padding: "13px 22px", background: trainingMode === "improve" && selectedCells.size === 0 ? t.rowBorder : t.startBtnBg, color: trainingMode === "improve" && selectedCells.size === 0 ? t.labelText : t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: trainingMode === "improve" && selectedCells.size === 0 ? "not-allowed" : "pointer" }}>
-              start →
-            </button>
-          )}
         </div>
       )}
 
+      {/* ── SESSION ── */}
       {screen === "session" && current && (
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16, width: "100%", maxWidth: 460 }} className="fadeIn">
+          {/* Top bar */}
           <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
             <button onClick={() => finishSession(solvedRef.current)} className="actionBtn" style={{ background: "none", border: `1px solid ${t.rowBorder}`, cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 700, color: t.subText, padding: "6px 14px", borderRadius: 6 }}>✕ end</button>
             <span className={urgent ? "pulse" : ""} style={{ fontSize: 32, fontWeight: 700, fontVariantNumeric: "tabular-nums", color: urgent ? t.timerUrgent : t.timerColor }}>{mm}:{ss}</span>
-            <span style={{ fontSize: 13, color: t.solvedColor }}>{solved.length} solved</span>
+            {/* Prominent score */}
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", background: t.startBtnBg, borderRadius: 8, padding: "4px 14px", minWidth: 56 }}>
+              <span style={{ fontSize: 24, fontWeight: 800, color: t.startBtnText, lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>{solved.length}</span>
+              <span style={{ fontSize: 8, fontWeight: 600, color: t.startBtnText, opacity: 0.7, textTransform: "uppercase", letterSpacing: "0.08em" }}>solved</span>
+            </div>
           </div>
+
+          {/* Problem display */}
           <div style={{ width: "calc(100% + 32px)", marginLeft: -16, display: "flex", alignItems: "center", justifyContent: "center", background: t.rowBg, padding: "18px 16px" }}>
             <div style={{ fontSize: "clamp(40px, 10vw, 70px)", fontWeight: 700, letterSpacing: "-0.03em", color: t.equationText, textAlign: "center" }}>{current.display}</div>
           </div>
+
+          {/* Input */}
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
             <input ref={inputRef} value={input} onChange={handleInput} style={{ background: "transparent", border: "none", borderBottom: `2px solid ${t.inputBorder}`, color: t.inputText, fontSize: 44, fontWeight: 700, fontFamily: "inherit", width: 150, textAlign: "center", outline: "none", caretColor: t.inputCaret }} inputMode="numeric" autoComplete="off" placeholder="?" />
           </div>
+
+          {/* Progress dots */}
           <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "center", maxWidth: 380 }}>
             {solved.map((s, i) => <div key={i} style={{ width: 8, height: 8, borderRadius: 2, background: dotColor(s.ms) || t.dotEmpty }} />)}
             <div style={{ width: 8, height: 8, borderRadius: 2, background: t.dotActive, boxShadow: `0 0 5px ${t.dotActive}88` }} />
@@ -338,12 +348,14 @@ export default function App() {
         </div>
       )}
 
+      {/* ── RESULTS ── */}
       {screen === "results" && (
         <div style={card} className="fadeIn">
-          <ResultsPanel solved={solved} avgMs={avgMs} pastSessions={pastSessions} history={history} t={t} sectionLabel={sectionLabel} onBack={() => setScreen("home")} onAgain={startSession} />
+          <ResultsPanel solved={solved} avgMs={avgMs} pastSessions={pastSessions} history={history} t={t} sectionLabel={sectionLabel} onBack={() => { setScreen("home"); modeRef.current = trainingMode; }} onAgain={() => { modeRef.current = trainingMode; startSession(); }} />
         </div>
       )}
 
+      {/* ── PAST SESSION ── */}
       {screen === "pastSession" && viewingSession && (
         <div style={card} className="fadeIn">
           <ResultsPanel solved={viewingSession.solved} sessionDate={viewingSession.date} avgMs={viewingSession.avgMs} pastSessions={pastSessions} history={history} t={t} sectionLabel={sectionLabel} onBack={() => setScreen("home")} />
