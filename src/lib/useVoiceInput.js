@@ -1,5 +1,4 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { wordsToNumber } from './wordsToNumber.js';
 
 const SpeechRecognition = typeof window !== 'undefined'
   ? (window.SpeechRecognition || window.webkitSpeechRecognition)
@@ -7,20 +6,28 @@ const SpeechRecognition = typeof window !== 'undefined'
 
 export const isVoiceSupported = !!SpeechRecognition;
 
-export function useVoiceInput({ onResult, active }) {
+/**
+ * Voice input hook — one fresh recognition instance per problem.
+ *
+ * @param {string[]} acceptedAnswers - list of strings to match against (e.g. ["14", "fourteen"])
+ * @param {function} onMatch - called when transcript matches an accepted answer
+ * @param {boolean} active - whether voice is currently active
+ */
+export function useVoiceInput({ acceptedAnswers, onMatch, active }) {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState(null);
   const recognitionRef = useRef(null);
-  const onResultRef = useRef(onResult);
+  const onMatchRef = useRef(onMatch);
   const activeRef = useRef(active);
+  const acceptedRef = useRef(acceptedAnswers);
+  const matchedRef = useRef(false);
   const restartTimeoutRef = useRef(null);
-  // Track how many results we've already consumed so we don't re-process old answers
-  const processedCountRef = useRef(0);
-  onResultRef.current = onResult;
+  onMatchRef.current = onMatch;
   activeRef.current = active;
+  acceptedRef.current = acceptedAnswers;
 
-  const stopListening = useCallback(() => {
+  const stop = useCallback(() => {
     clearTimeout(restartTimeoutRef.current);
     if (recognitionRef.current) {
       try { recognitionRef.current.abort(); } catch {}
@@ -29,79 +36,63 @@ export function useVoiceInput({ onResult, active }) {
     setIsListening(false);
   }, []);
 
-  const clearTranscript = useCallback(() => {
-    setTranscript("");
-    setError(null);
-    // Mark all existing results as consumed so they won't re-trigger
-    processedCountRef.current = Infinity;
-  }, []);
-
-  // Restart recognition to get a fresh results array (called after correct answer)
-  const restart = useCallback(() => {
-    if (recognitionRef.current) {
-      try { recognitionRef.current.abort(); } catch {}
-    }
-    // processedCount resets on new recognition instance (in onstart)
-    // Auto-restart happens via onend handler
-  }, []);
-
-  const startListening = useCallback(() => {
+  const start = useCallback(() => {
     if (!SpeechRecognition || !activeRef.current) return;
     if (recognitionRef.current) {
       try { recognitionRef.current.abort(); } catch {}
     }
+    matchedRef.current = false;
 
     const recognition = new SpeechRecognition();
     recognition.lang = "en-US";
     recognition.interimResults = true;
     recognition.maxAlternatives = 3;
-    recognition.continuous = true;
+    recognition.continuous = false; // one utterance per instance — clean slate
     recognitionRef.current = recognition;
 
     recognition.onstart = () => {
       setIsListening(true);
       setError(null);
-      processedCountRef.current = 0;
     };
 
     recognition.onresult = (event) => {
-      // Only look at results we haven't processed yet
-      const startIdx = processedCountRef.current;
-      if (startIdx >= event.results.length) return;
+      if (matchedRef.current) return;
+      const accepted = acceptedRef.current || [];
 
-      for (let r = event.results.length - 1; r >= startIdx; r--) {
+      // Check every result + alternative against accepted answers
+      for (let r = 0; r < event.results.length; r++) {
         for (let a = 0; a < event.results[r].length; a++) {
-          const text = event.results[r][a].transcript.trim();
-          const num = wordsToNumber(text);
-          if (!isNaN(num)) {
-            setTranscript(String(num));
-            // Mark everything up to and including this result as processed
-            processedCountRef.current = event.results.length;
-            onResultRef.current(num);
-            return;
+          const heard = event.results[r][a].transcript.trim().toLowerCase();
+          for (const form of accepted) {
+            if (heard === form.toLowerCase()) {
+              matchedRef.current = true;
+              setTranscript(heard);
+              // Abort immediately — we got a match
+              try { recognition.abort(); } catch {}
+              onMatchRef.current();
+              return;
+            }
           }
         }
       }
-      // No number found yet — don't show raw English text, keep transcript clean
+      // No match yet — don't show raw text, keep "?"
     };
 
     recognition.onerror = (event) => {
-      if (event.error === "no-speech") {
-        setError(null);
-      } else if (event.error === "not-allowed") {
+      if (event.error === "not-allowed") {
         setError("mic permission denied");
         setIsListening(false);
-      } else if (event.error !== "aborted") {
-        setError(event.error);
       }
+      // All other errors: silently let it end and restart
     };
 
     recognition.onend = () => {
       setIsListening(false);
-      if (activeRef.current) {
+      // Auto-restart if still active and we didn't match
+      if (activeRef.current && !matchedRef.current) {
         restartTimeoutRef.current = setTimeout(() => {
-          if (activeRef.current) startListening();
-        }, 100);
+          if (activeRef.current && !matchedRef.current) start();
+        }, 50);
       }
     };
 
@@ -113,15 +104,31 @@ export function useVoiceInput({ onResult, active }) {
     }
   }, []);
 
+  // Reset and restart when acceptedAnswers change (= new problem)
+  useEffect(() => {
+    if (!active || !acceptedAnswers?.length) return;
+    setTranscript("");
+    matchedRef.current = false;
+    // Abort current and start fresh for new problem
+    if (recognitionRef.current) {
+      try { recognitionRef.current.abort(); } catch {}
+    }
+    const t = setTimeout(() => start(), 50);
+    return () => clearTimeout(t);
+  }, [acceptedAnswers, active, start]);
+
+  // Start/stop on active change
   useEffect(() => {
     if (active) {
-      const t = setTimeout(() => startListening(), 200);
+      const t = setTimeout(() => start(), 200);
       return () => clearTimeout(t);
     } else {
-      stopListening();
+      stop();
+      setTranscript("");
     }
-  }, [active, startListening, stopListening]);
+  }, [active, start, stop]);
 
+  // Cleanup
   useEffect(() => {
     return () => {
       clearTimeout(restartTimeoutRef.current);
@@ -131,5 +138,5 @@ export function useVoiceInput({ onResult, active }) {
     };
   }, []);
 
-  return { isListening, transcript, error, clearTranscript, restart, startListening, stopListening };
+  return { isListening, transcript, error };
 }

@@ -204,29 +204,24 @@ export default function App() {
   // ── Voice input ──────────────────────────────────────────────────────────
   const currentRef = useRef(null);
   useEffect(() => { currentRef.current = current; }, [current]);
-  const voiceClearRef = useRef(() => {});
 
-  const handleVoiceResult = useCallback((num) => {
+  const handleVoiceMatch = useCallback(() => {
     const c = currentRef.current;
     if (!c) return;
-    if (num === c.answer) {
-      const ms = Date.now() - problemStartRef.current;
-      const newH = recordTime(histRef.current, c.key, ms);
-      histRef.current = newH; setHistory(newH); saveHistory(newH);
-      const next = [...solvedRef.current, { ...c, ms }];
-      solvedRef.current = next; setSolved(next);
-      // Clear old transcript immediately, then spawn next problem
-      voiceClearRef.current();
-      setTimeout(() => { spawnNext(newH, c.key); }, 0);
-    }
+    const ms = Date.now() - problemStartRef.current;
+    const newH = recordTime(histRef.current, c.key, ms);
+    histRef.current = newH; setHistory(newH); saveHistory(newH);
+    const next = [...solvedRef.current, { ...c, ms }];
+    solvedRef.current = next; setSolved(next);
+    setTimeout(() => { spawnNext(newH, c.key); }, 0);
   }, [spawnNext]);
 
   const voiceActive = screen === "session" && inputMode === "voice";
-  const { isListening, transcript, error: voiceError, clearTranscript, restart: restartVoice, startListening, stopListening } = useVoiceInput({
-    onResult: handleVoiceResult,
+  const { isListening, transcript, error: voiceError } = useVoiceInput({
+    acceptedAnswers: current?.acceptedAnswers || [],
+    onMatch: handleVoiceMatch,
     active: voiceActive,
   });
-  voiceClearRef.current = clearTranscript;
 
   // Audio meter — active during both mic check and voice session
   const micCheckActive = screen === "micCheck";
@@ -265,14 +260,6 @@ export default function App() {
   const micCheckPendingRef = useRef("train"); // "train" or "improve"
   const micCheckWeakSpotsRef = useRef([]);
 
-  // Clear transcript when a new problem spawns
-  const prevCurrentKey = useRef(null);
-  useEffect(() => {
-    if (current && current.key !== prevCurrentKey.current) {
-      prevCurrentKey.current = current.key;
-      clearTranscript();
-    }
-  }, [current, clearTranscript]);
 
   const toggleOp = op => setOps(prev => prev.includes(op) ? (prev.length > 1 ? prev.filter(o => o !== op) : prev) : [...prev, op]);
 
@@ -463,7 +450,11 @@ export default function App() {
 
           {/* Problem display */}
           <div style={{ width: "calc(100% + 32px)", marginLeft: -16, display: "flex", alignItems: "center", justifyContent: "center", background: t.rowBg, padding: "18px 16px" }}>
-            <div style={{ fontSize: "clamp(40px, 10vw, 70px)", fontWeight: 700, letterSpacing: "-0.03em", color: t.equationText, textAlign: "center" }}>{current.display}</div>
+            {inputMode === "voice" ? (
+              <div style={{ fontSize: "clamp(22px, 5vw, 32px)", fontWeight: 700, letterSpacing: "-0.01em", color: t.equationText, textAlign: "center", lineHeight: 1.3 }}>{current.wordDisplay}</div>
+            ) : (
+              <div style={{ fontSize: "clamp(40px, 10vw, 70px)", fontWeight: 700, letterSpacing: "-0.03em", color: t.equationText, textAlign: "center" }}>{current.display}</div>
+            )}
           </div>
 
           {/* Input */}
