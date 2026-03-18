@@ -211,10 +211,19 @@ export default function App() {
   }, [spawnNext]);
 
   const voiceActive = screen === "session" && inputMode === "voice";
-  const { isListening, transcript, error: voiceError, startListening, stopListening } = useVoiceInput({
+  const { isListening, transcript, error: voiceError, volume, clearTranscript, startListening, stopListening } = useVoiceInput({
     onResult: handleVoiceResult,
     active: voiceActive,
   });
+
+  // Clear transcript when a new problem spawns
+  const prevCurrentKey = useRef(null);
+  useEffect(() => {
+    if (current && current.key !== prevCurrentKey.current) {
+      prevCurrentKey.current = current.key;
+      clearTranscript();
+    }
+  }, [current, clearTranscript]);
 
   const toggleOp = op => setOps(prev => prev.includes(op) ? (prev.length > 1 ? prev.filter(o => o !== op) : prev) : [...prev, op]);
 
@@ -378,18 +387,22 @@ export default function App() {
               <input ref={inputRef} value={input} onChange={handleInput} style={{ background: "transparent", border: "none", borderBottom: `2px solid ${t.inputBorder}`, color: t.inputText, fontSize: 44, fontWeight: 700, fontFamily: "inherit", width: 150, textAlign: "center", outline: "none", caretColor: t.inputCaret }} inputMode="numeric" autoComplete="off" placeholder="?" />
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                 <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
                 <span style={{ fontSize: 44, fontWeight: 700, color: transcript && !voiceError ? t.inputText : t.labelText, fontFamily: "inherit", minWidth: 60, textAlign: "center" }}>{transcript && !voiceError ? transcript : "?"}</span>
               </div>
-              <div className={isListening ? "micPulse" : ""} style={{ width: 48, height: 48, borderRadius: "50%", border: `2px solid ${isListening ? "#4ade80" : t.rowBorder}`, background: isListening ? "rgba(74,222,128,0.12)" : t.rowBg, display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={isListening ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {/* Volume meter */}
+              <div style={{ display: "flex", alignItems: "center", gap: 8, width: 200 }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={isListening ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                   <rect x="9" y="1" width="6" height="11" rx="3" />
                   <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
                   <line x1="12" y1="19" x2="12" y2="23" />
                   <line x1="8" y1="23" x2="16" y2="23" />
                 </svg>
+                <div style={{ flex: 1, height: 6, background: t.segBg, borderRadius: 3, overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${Math.round(volume * 100)}%`, background: volume > 0.6 ? "#4ade80" : volume > 0.25 ? "#facc15" : t.subText, borderRadius: 3, transition: "width 0.08s linear" }} />
+                </div>
               </div>
               <span style={{ fontSize: 11, color: isListening ? "#4ade80" : t.labelText }}>{isListening ? "listening — speak your answer" : "starting mic..."}</span>
               {voiceError && <span style={{ fontSize: 11, color: "#f87171" }}>{voiceError}</span>}

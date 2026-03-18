@@ -11,13 +11,63 @@ export function useVoiceInput({ onResult, active }) {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState(null);
+  const [volume, setVolume] = useState(0); // 0-1 audio level
   const recognitionRef = useRef(null);
   const onResultRef = useRef(onResult);
   const activeRef = useRef(active);
   const restartTimeoutRef = useRef(null);
+  const audioContextRef = useRef(null);
+  const analyserRef = useRef(null);
+  const animFrameRef = useRef(null);
+  const streamRef = useRef(null);
   onResultRef.current = onResult;
   activeRef.current = active;
 
+  // ── Volume meter via Web Audio API ───────────────────────────────────────
+  const startAudioMeter = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      audioContextRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.5;
+      source.connect(analyser);
+      analyserRef.current = analyser;
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        analyser.getByteFrequencyData(data);
+        // Average of frequency bins, normalized to 0-1
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) sum += data[i];
+        const avg = sum / data.length / 255;
+        // Boost low volumes for visibility (power curve)
+        setVolume(Math.min(1, avg * 3));
+        animFrameRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch {
+      // Mic permission issue — volume meter just won't show
+    }
+  }, []);
+
+  const stopAudioMeter = useCallback(() => {
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    if (audioContextRef.current) {
+      try { audioContextRef.current.close(); } catch {}
+      audioContextRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+    }
+    setVolume(0);
+  }, []);
+
+  // ── Speech recognition ───────────────────────────────────────────────────
   const stopListening = useCallback(() => {
     clearTimeout(restartTimeoutRef.current);
     if (recognitionRef.current) {
@@ -27,9 +77,13 @@ export function useVoiceInput({ onResult, active }) {
     setIsListening(false);
   }, []);
 
+  const clearTranscript = useCallback(() => {
+    setTranscript("");
+    setError(null);
+  }, []);
+
   const startListening = useCallback(() => {
     if (!SpeechRecognition || !activeRef.current) return;
-    // Abort any existing session
     if (recognitionRef.current) {
       try { recognitionRef.current.abort(); } catch {}
     }
@@ -37,56 +91,53 @@ export function useVoiceInput({ onResult, active }) {
     const recognition = new SpeechRecognition();
     recognition.lang = "en-US";
     recognition.interimResults = true;
-    recognition.maxAlternatives = 1;
-    recognition.continuous = false;
+    recognition.maxAlternatives = 3;
+    recognition.continuous = true; // keep listening, don't stop after one phrase
     recognitionRef.current = recognition;
-    let firedRef = false; // prevent double-firing on interim + final
 
     recognition.onstart = () => {
       setIsListening(true);
       setError(null);
-      firedRef = false;
     };
 
     recognition.onresult = (event) => {
-      if (firedRef) return;
-
-      // Walk all results (interim and final), newest first
+      // Process from newest result backward
       for (let r = event.results.length - 1; r >= 0; r--) {
-        const text = event.results[r][0].transcript.trim();
-        const num = wordsToNumber(text);
-        if (!isNaN(num)) {
-          firedRef = true;
-          setTranscript(text);
-          onResultRef.current(num);
-          // Stop listening immediately — answer found
-          try { recognition.abort(); } catch {}
-          return;
+        // Try all alternatives for this result
+        for (let a = 0; a < event.results[r].length; a++) {
+          const text = event.results[r][a].transcript.trim();
+          const num = wordsToNumber(text);
+          if (!isNaN(num)) {
+            setTranscript(String(num));
+            onResultRef.current(num);
+            return;
+          }
         }
-        // Show interim text as feedback even if not a number yet
-        if (!event.results[r].isFinal) setTranscript(text);
       }
+      // No number found yet — show latest interim text as feedback
+      const latest = event.results[event.results.length - 1][0].transcript.trim();
+      if (latest) setTranscript(latest);
     };
 
     recognition.onerror = (event) => {
       if (event.error === "no-speech") {
-        // Silent — just restart
+        // Silent — just let it keep going
         setError(null);
       } else if (event.error === "not-allowed") {
         setError("mic permission denied");
+        setIsListening(false);
       } else if (event.error !== "aborted") {
         setError(event.error);
       }
-      setIsListening(false);
     };
 
     recognition.onend = () => {
       setIsListening(false);
-      // Auto-restart if still active
+      // Auto-restart if still active (continuous mode can still end unexpectedly)
       if (activeRef.current) {
         restartTimeoutRef.current = setTimeout(() => {
           if (activeRef.current) startListening();
-        }, 150);
+        }, 100);
       }
     };
 
@@ -98,16 +149,19 @@ export function useVoiceInput({ onResult, active }) {
     }
   }, []);
 
-  // Auto-start when active becomes true, stop when false
+  // Auto-start/stop when active changes
   useEffect(() => {
     if (active) {
-      // Small delay to let the session screen render
-      const t = setTimeout(() => startListening(), 300);
+      const t = setTimeout(() => {
+        startListening();
+        startAudioMeter();
+      }, 200);
       return () => clearTimeout(t);
     } else {
       stopListening();
+      stopAudioMeter();
     }
-  }, [active, startListening, stopListening]);
+  }, [active, startListening, stopListening, startAudioMeter, stopAudioMeter]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -116,8 +170,9 @@ export function useVoiceInput({ onResult, active }) {
       if (recognitionRef.current) {
         try { recognitionRef.current.abort(); } catch {}
       }
+      stopAudioMeter();
     };
-  }, []);
+  }, [stopAudioMeter]);
 
-  return { isListening, transcript, error, startListening, stopListening };
+  return { isListening, transcript, error, volume, clearTranscript, startListening, stopListening };
 }
