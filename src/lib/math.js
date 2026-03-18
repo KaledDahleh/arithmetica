@@ -1,5 +1,3 @@
-import { problemToWords, acceptedForms } from './numberToWords.js';
-
 // ── Bucket classification ─────────────────────────────────────────────────────
 export function digitCount(n) { const a = Math.abs(n); return a < 10 ? 1 : a < 100 ? 2 : 3; }
 
@@ -99,15 +97,7 @@ export function makeProblem(a, op, b) {
   else if (op === "−") answer = a - b;
   else if (op === "×") answer = a * b;
   else answer = Math.round(a / b);
-  return {
-    display: `${a} ${op} ${b}`,
-    wordDisplay: problemToWords(a, op, b),
-    answer,
-    acceptedAnswers: acceptedForms(answer),
-    key: `${a} ${op} ${b}`,
-    a, op, b,
-    bucket: classifyProblem(a, op, b),
-  };
+  return { display: `${a} ${op} ${b}`, answer, key: `${a} ${op} ${b}`, a, op, b, bucket: classifyProblem(a, op, b) };
 }
 
 function pickDigit(arr) { return arr[Math.floor(Math.random() * arr.length)]; }

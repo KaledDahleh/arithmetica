@@ -111,7 +111,6 @@ export default function App() {
   const spawnNext = useCallback((h, lastKey) => {
     let p;
     if (modeRef.current === "improve" && weakSpotsRef.current.length > 0) {
-      // Pick from weak spots, weighted by avg_ms
       const spots = weakSpotsRef.current;
       const weights = spots.map(s => s.avg_ms);
       const total = weights.reduce((a, b) => a + b, 0);
@@ -126,7 +125,6 @@ export default function App() {
           }
         }
       }
-      // Fallback: pick random from weak spots
       if (!p) {
         const spot = spots[Math.floor(Math.random() * spots.length)];
         const parsed = parseKey(spot.problem_key);
@@ -163,23 +161,16 @@ export default function App() {
   }, [ops, trainingMode, spawnNext, duration]);
 
   const startImproveDrill = useCallback((weakSpots) => {
-    if (inputMode === "voice") {
-      micCheckPendingRef.current = "improve";
-      micCheckWeakSpotsRef.current = weakSpots;
-      micCheckPassedRef.current = false;
-      setScreen("micCheck");
-      return;
-    }
     weakSpotsRef.current = weakSpots;
     modeRef.current = "improve";
     clearInterval(timerRef.current);
     setSolved([]); solvedRef.current = [];
-    setTimeLeft(60); // always 60s for improve
+    setTimeLeft(60);
     durationRef.current = 60;
     spawnNext(histRef.current, null);
     setScreen("session");
     setTimeout(() => inputRef.current?.focus(), 50);
-  }, [spawnNext, inputMode]);
+  }, [spawnNext]);
 
   useEffect(() => {
     if (screen !== "session") return;
@@ -204,62 +195,40 @@ export default function App() {
   // ── Voice input ──────────────────────────────────────────────────────────
   const currentRef = useRef(null);
   useEffect(() => { currentRef.current = current; }, [current]);
+  const voiceClearRef = useRef(() => {});
 
-  const handleVoiceMatch = useCallback(() => {
+  const handleVoiceResult = useCallback((num) => {
     const c = currentRef.current;
     if (!c) return;
-    const ms = Date.now() - problemStartRef.current;
-    const newH = recordTime(histRef.current, c.key, ms);
-    histRef.current = newH; setHistory(newH); saveHistory(newH);
-    const next = [...solvedRef.current, { ...c, ms }];
-    solvedRef.current = next; setSolved(next);
-    setTimeout(() => { spawnNext(newH, c.key); }, 0);
+    if (num === c.answer) {
+      const ms = Date.now() - problemStartRef.current;
+      const newH = recordTime(histRef.current, c.key, ms);
+      histRef.current = newH; setHistory(newH); saveHistory(newH);
+      const next = [...solvedRef.current, { ...c, ms }];
+      solvedRef.current = next; setSolved(next);
+      voiceClearRef.current();
+      setTimeout(() => { spawnNext(newH, c.key); }, 0);
+    }
   }, [spawnNext]);
 
   const voiceActive = screen === "session" && inputMode === "voice";
-  const { isListening, transcript, error: voiceError } = useVoiceInput({
-    acceptedAnswers: current?.acceptedAnswers || [],
-    onMatch: handleVoiceMatch,
+  const { isListening, transcript, error: voiceError, clearTranscript, startListening, stopListening } = useVoiceInput({
+    onResult: handleVoiceResult,
     active: voiceActive,
   });
+  voiceClearRef.current = clearTranscript;
 
-  // Audio meter — active during both mic check and voice session
-  const micCheckActive = screen === "micCheck";
-  const volume = useAudioMeter(micCheckActive || voiceActive);
-  const micCheckPassedRef = useRef(false);
+  // Volume meter
+  const volume = useAudioMeter(voiceActive);
 
-  // When volume crosses threshold during mic check, auto-start session
+  // Clear transcript when a new problem spawns
+  const prevCurrentKey = useRef(null);
   useEffect(() => {
-    if (screen === "micCheck" && volume > 0.3 && !micCheckPassedRef.current) {
-      micCheckPassedRef.current = true;
-      // Brief delay so user sees the bar go green before transitioning
-      setTimeout(() => {
-        if (micCheckPendingRef.current === "improve") {
-          // stored weakSpots in ref
-          const ws = micCheckWeakSpotsRef.current;
-          weakSpotsRef.current = ws;
-          modeRef.current = "improve";
-          clearInterval(timerRef.current);
-          setSolved([]); solvedRef.current = [];
-          setTimeLeft(60);
-          durationRef.current = 60;
-          spawnNext(histRef.current, null);
-          setScreen("session");
-        } else {
-          clearInterval(timerRef.current);
-          setSolved([]); solvedRef.current = [];
-          setTimeLeft(duration);
-          spawnNext(histRef.current, null);
-          setScreen("session");
-          setTimeout(() => inputRef.current?.focus(), 50);
-        }
-      }, 400);
+    if (current && current.key !== prevCurrentKey.current) {
+      prevCurrentKey.current = current.key;
+      clearTranscript();
     }
-  }, [screen, volume, duration, spawnNext]);
-
-  const micCheckPendingRef = useRef("train"); // "train" or "improve"
-  const micCheckWeakSpotsRef = useRef([]);
-
+  }, [current, clearTranscript]);
 
   const toggleOp = op => setOps(prev => prev.includes(op) ? (prev.length > 1 ? prev.filter(o => o !== op) : prev) : [...prev, op]);
 
@@ -352,16 +321,7 @@ export default function App() {
                 </div>
                 <p style={{ margin: 0, fontSize: 10, color: t.labelText }}>+/− share digit settings · ×/÷ share digit settings</p>
               </div>
-              <button className="actionBtn" onClick={() => {
-                  modeRef.current = "train";
-                  if (inputMode === "voice") {
-                    micCheckPendingRef.current = "train";
-                    micCheckPassedRef.current = false;
-                    setScreen("micCheck");
-                  } else {
-                    startSession();
-                  }
-                }}
+              <button className="actionBtn" onClick={() => { modeRef.current = "train"; startSession(); }}
                 style={{ padding: "13px 22px", background: t.startBtnBg, color: t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
                 start →
               </button>
@@ -406,34 +366,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ── MIC CHECK ── */}
-      {screen === "micCheck" && (
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 24, width: "100%", maxWidth: 460 }} className="fadeIn">
-          <div style={{ fontSize: 20, fontWeight: 700, color: t.text }}>mic check</div>
-          <p style={{ fontSize: 13, color: t.subText, textAlign: "center", margin: 0, lineHeight: 1.6 }}>
-            Say something to make sure your mic is working.<br />The session will start automatically.
-          </p>
-          {/* Large volume meter */}
-          <div style={{ width: "100%", maxWidth: 300, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke={volume > 0.3 ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="9" y="1" width="6" height="11" rx="3" />
-              <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
-              <line x1="12" y1="19" x2="12" y2="23" />
-              <line x1="8" y1="23" x2="16" y2="23" />
-            </svg>
-            <div style={{ width: "100%", height: 12, background: t.segBg, borderRadius: 6, overflow: "hidden" }}>
-              <div style={{ height: "100%", width: `${Math.round(volume * 100)}%`, background: volume > 0.6 ? "#4ade80" : volume > 0.3 ? "#facc15" : t.subText, borderRadius: 6, transition: "width 0.08s linear, background 0.2s" }} />
-            </div>
-            <span style={{ fontSize: 12, color: volume > 0.3 ? "#4ade80" : t.labelText, fontWeight: volume > 0.3 ? 700 : 400, transition: "color 0.2s" }}>
-              {volume > 0.3 ? "mic detected — starting..." : "waiting for voice..."}
-            </span>
-          </div>
-          <button onClick={() => setScreen("home")} className="actionBtn" style={{ background: "none", border: `1px solid ${t.rowBorder}`, cursor: "pointer", fontFamily: "inherit", fontSize: 12, color: t.subText, padding: "6px 16px", borderRadius: 6, marginTop: 8 }}>
-            ← back
-          </button>
-        </div>
-      )}
-
       {/* ── SESSION ── */}
       {screen === "session" && current && (
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16, width: "100%", maxWidth: 460 }} className="fadeIn">
@@ -450,11 +382,7 @@ export default function App() {
 
           {/* Problem display */}
           <div style={{ width: "calc(100% + 32px)", marginLeft: -16, display: "flex", alignItems: "center", justifyContent: "center", background: t.rowBg, padding: "18px 16px" }}>
-            {inputMode === "voice" ? (
-              <div style={{ fontSize: "clamp(22px, 5vw, 32px)", fontWeight: 700, letterSpacing: "-0.01em", color: t.equationText, textAlign: "center", lineHeight: 1.3 }}>{current.wordDisplay}</div>
-            ) : (
-              <div style={{ fontSize: "clamp(40px, 10vw, 70px)", fontWeight: 700, letterSpacing: "-0.03em", color: t.equationText, textAlign: "center" }}>{current.display}</div>
-            )}
+            <div style={{ fontSize: "clamp(40px, 10vw, 70px)", fontWeight: 700, letterSpacing: "-0.03em", color: t.equationText, textAlign: "center" }}>{current.display}</div>
           </div>
 
           {/* Input */}
