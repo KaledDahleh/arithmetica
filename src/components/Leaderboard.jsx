@@ -80,7 +80,7 @@ export default function Leaderboard({ user, t }) {
                     </div>
                     <div style={{ width: 20, height: 1, background: t.rowBorder }} />
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
-                      <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.05em" }}>best</span>
+                      <span style={{ fontSize: 9, color: t.labelText, textTransform: "uppercase", letterSpacing: "0.05em" }}>global</span>
                       <span style={{ fontSize: 14, fontWeight: 700, color: bestScore > 0 ? (isBest ? t.checkBorder : t.subText) : t.labelText, fontVariantNumeric: "tabular-nums", lineHeight: 1 }}>
                         {bestScore > 0 ? bestScore : "—"}
                       </span>

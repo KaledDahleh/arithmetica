@@ -299,7 +299,7 @@ export default function App() {
                   : <button onClick={() => setScreen("auth")} style={{ background: "none", border: `1px solid ${t.rowBorder}`, borderRadius: 5, padding: "4px 10px", fontFamily: "inherit", fontSize: 10, color: t.subText, cursor: "pointer" }}>log in</button>}
               </div>
             </div>
-            <p style={{ margin: "5px 0 0", fontSize: 12, color: t.subText }}>weighted by your solve time{user && <span style={{ marginLeft: 6, fontSize: 10, color: t.labelText }}>· {user.user_metadata?.display_name || user.email}</span>}</p>
+            {user && <p style={{ margin: "5px 0 0", fontSize: 10, color: t.labelText }}>{user.user_metadata?.display_name || user.email}</p>}
           </div>
 
           <PillToggle value={trainingMode} options={MODE_OPTIONS} onChange={setTrainingMode} t={t} />
@@ -338,7 +338,7 @@ export default function App() {
                     </OpRow>
                   ))}
                 </div>
-                <p style={{ margin: 0, fontSize: 10, color: t.labelText }}>+/− share digit settings · ×/÷ share digit settings</p>
+                {/* digit settings hint removed */}
               </div>
               <button className="actionBtn" onClick={() => { modeRef.current = "train"; startSession(); }}
                 style={{ padding: "13px 22px", background: t.startBtnBg, color: t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
