@@ -13,6 +13,7 @@ import ResultsPanel from './components/ResultsPanel.jsx';
 import ImproveTab from './components/ImproveTab.jsx';
 import Leaderboard from './components/Leaderboard.jsx';
 import { PillToggle, DigitPicker, OpRow, SegmentedControl } from './components/UI.jsx';
+import { useVoiceInput, isVoiceSupported } from './lib/useVoiceInput.js';
 
 const DURATION_OPTIONS = [
   { label: "30s", value: 30 }, { label: "1 min", value: 60 },
@@ -20,6 +21,7 @@ const DURATION_OPTIONS = [
   { label: "5 min", value: 300 },
 ];
 const MODE_OPTIONS = [{ label: "Train", value: "train" }, { label: "Improve", value: "improve" }, { label: "Scores", value: "scores" }];
+const INPUT_MODE_OPTIONS = [{ label: "⌨ Keyboard", value: "keyboard" }, { label: "⏚ Voice", value: "voice" }];
 
 export default function App() {
   const [lightMode, setLightMode] = useState(true);
@@ -37,6 +39,7 @@ export default function App() {
   const [mulDigits, setMulDigits] = useState([[1], [1]]);
   const [duration, setDuration] = useState(120);
 
+  const [inputMode, setInputMode] = useState("keyboard");
   const [current, setCurrent] = useState(null);
   const [input, setInput] = useState("");
   const [solved, setSolved] = useState([]);
@@ -55,6 +58,7 @@ export default function App() {
   const userRef = useRef(null);
   const durationRef = useRef(120);
   const weakSpotsRef = useRef([]);
+  const inputModeRef = useRef("keyboard");
 
   const t = makeTheme(lightMode);
 
@@ -100,6 +104,7 @@ export default function App() {
   useEffect(() => { solvedRef.current = solved; }, [solved]);
   useEffect(() => { pastSessionsRef.current = pastSessions; }, [pastSessions]);
   useEffect(() => { durationRef.current = duration; }, [duration]);
+  useEffect(() => { inputModeRef.current = inputMode; }, [inputMode]);
 
   // ── Problem spawning ────────────────────────────────────────────────────────
   const spawnNext = useCallback((h, lastKey) => {
@@ -188,6 +193,43 @@ export default function App() {
     }
   }, [current, spawnNext]);
 
+  // ── Voice input ──────────────────────────────────────────────────────────
+  const currentRef = useRef(null);
+  useEffect(() => { currentRef.current = current; }, [current]);
+
+  const handleVoiceResult = useCallback((num) => {
+    const c = currentRef.current;
+    if (!c) return;
+    if (num === c.answer) {
+      const ms = Date.now() - problemStartRef.current;
+      const newH = recordTime(histRef.current, c.key, ms);
+      histRef.current = newH; setHistory(newH); saveHistory(newH);
+      const next = [...solvedRef.current, { ...c, ms }];
+      solvedRef.current = next; setSolved(next);
+      setTimeout(() => { spawnNext(newH, c.key); }, 0);
+    }
+  }, [spawnNext]);
+
+  const voiceActive = screen === "session" && inputMode === "voice";
+  const { isListening, transcript, error: voiceError, startListening, stopListening } = useVoiceInput({
+    onResult: handleVoiceResult,
+    active: voiceActive,
+  });
+
+  // Push-to-talk: Space (desktop)
+  useEffect(() => {
+    if (!voiceActive) return;
+    const onKeyDown = (e) => {
+      if (e.code === "Space" && !e.repeat) { e.preventDefault(); startListening(); }
+    };
+    const onKeyUp = (e) => {
+      if (e.code === "Space") { e.preventDefault(); stopListening(); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
+  }, [voiceActive, startListening, stopListening]);
+
   const toggleOp = op => setOps(prev => prev.includes(op) ? (prev.length > 1 ? prev.filter(o => o !== op) : prev) : [...prev, op]);
 
   const mm = String(Math.floor(timeLeft / 60)).padStart(2, "0");
@@ -204,6 +246,8 @@ export default function App() {
     @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.35;} }
     .scoreReveal { animation: scoreReveal 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
     @keyframes scoreReveal { 0% { opacity:0; transform:scale(0.5); } 100% { opacity:1; transform:scale(1); } }
+    .micPulse { animation: micPulse 1s ease infinite; }
+    @keyframes micPulse { 0%,100%{box-shadow: 0 0 0 0 rgba(74,222,128,0.4);} 50%{box-shadow: 0 0 0 12px rgba(74,222,128,0);} }
     .actionBtn:hover { opacity: 0.82; }
     .sessionRow:hover { background: ${t.sessionRowHover} !important; }
     input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }
@@ -247,6 +291,11 @@ export default function App() {
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={sectionLabel}>Duration</div>
                 <SegmentedControl options={DURATION_OPTIONS} value={duration} onChange={setDuration} t={t} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={sectionLabel}>Input</div>
+                <SegmentedControl options={INPUT_MODE_OPTIONS} value={inputMode} onChange={v => { if (v === "voice" && !isVoiceSupported) return; setInputMode(v); }} t={t} />
+                {inputMode === "voice" && !isVoiceSupported && <p style={{ margin: 0, fontSize: 10, color: "#f87171" }}>Voice input is not supported in this browser</p>}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={sectionLabel}>Operations</div>
@@ -337,10 +386,34 @@ export default function App() {
           </div>
 
           {/* Input */}
-          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
-            <input ref={inputRef} value={input} onChange={handleInput} style={{ background: "transparent", border: "none", borderBottom: `2px solid ${t.inputBorder}`, color: t.inputText, fontSize: 44, fontWeight: 700, fontFamily: "inherit", width: 150, textAlign: "center", outline: "none", caretColor: t.inputCaret }} inputMode="numeric" autoComplete="off" placeholder="?" />
-          </div>
+          {inputMode === "keyboard" ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+              <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
+              <input ref={inputRef} value={input} onChange={handleInput} style={{ background: "transparent", border: "none", borderBottom: `2px solid ${t.inputBorder}`, color: t.inputText, fontSize: 44, fontWeight: 700, fontFamily: "inherit", width: 150, textAlign: "center", outline: "none", caretColor: t.inputCaret }} inputMode="numeric" autoComplete="off" placeholder="?" />
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
+                <span style={{ fontSize: 44, fontWeight: 700, color: transcript && !voiceError ? t.inputText : t.labelText, fontFamily: "inherit", minWidth: 60, textAlign: "center" }}>{transcript && !voiceError ? transcript : "?"}</span>
+              </div>
+              <button
+                onMouseDown={startListening} onMouseUp={stopListening} onMouseLeave={stopListening}
+                onTouchStart={(e) => { e.preventDefault(); startListening(); }} onTouchEnd={(e) => { e.preventDefault(); stopListening(); }}
+                className={isListening ? "micPulse" : ""}
+                style={{ width: 72, height: 72, borderRadius: "50%", border: `2px solid ${isListening ? "#4ade80" : t.rowBorder}`, background: isListening ? "rgba(74,222,128,0.12)" : t.rowBg, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}
+              >
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={isListening ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="9" y="1" width="6" height="11" rx="3" />
+                  <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+                  <line x1="12" y1="19" x2="12" y2="23" />
+                  <line x1="8" y1="23" x2="16" y2="23" />
+                </svg>
+              </button>
+              <span style={{ fontSize: 11, color: t.labelText }}>{isListening ? "listening..." : "hold space or press mic"}</span>
+              {voiceError && <span style={{ fontSize: 11, color: "#f87171" }}>{voiceError}</span>}
+            </div>
+          )}
 
           {/* Progress dots */}
           <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "center", maxWidth: 380 }}>
