@@ -199,16 +199,16 @@ export default function App() {
 
   const handleVoiceResult = useCallback((num) => {
     const c = currentRef.current;
-    if (!c) return;
-    if (num === c.answer) {
-      const ms = Date.now() - problemStartRef.current;
-      const newH = recordTime(histRef.current, c.key, ms);
-      histRef.current = newH; setHistory(newH); saveHistory(newH);
-      const next = [...solvedRef.current, { ...c, ms }];
-      solvedRef.current = next; setSolved(next);
-      voiceClearRef.current();
-      setTimeout(() => { spawnNext(newH, c.key); }, 0);
-    }
+    if (!c) return false;
+    if (num !== c.answer) return false;
+    const ms = Date.now() - problemStartRef.current;
+    const newH = recordTime(histRef.current, c.key, ms);
+    histRef.current = newH; setHistory(newH); saveHistory(newH);
+    const next = [...solvedRef.current, { ...c, ms }];
+    solvedRef.current = next; setSolved(next);
+    voiceClearRef.current();
+    setTimeout(() => { spawnNext(newH, c.key); }, 0);
+    return true;
   }, [spawnNext]);
 
   const voiceActive = screen === "session" && inputMode === "voice";

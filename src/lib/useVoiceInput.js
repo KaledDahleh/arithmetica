@@ -62,12 +62,13 @@ export function useVoiceInput({ onResult, active }) {
           const text = event.results[r][a].transcript.trim();
           const num = wordsToNumber(text);
           if (!isNaN(num)) {
-            firedRef = true;
             setTranscript(String(num));
-            onResultRef.current(num);
-            // Stop listening immediately — answer found
-            try { recognition.abort(); } catch {}
-            return;
+            const accepted = onResultRef.current(num);
+            if (accepted) {
+              firedRef = true;
+              try { recognition.abort(); } catch {}
+              return;
+            }
           }
         }
       }
