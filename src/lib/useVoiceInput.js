@@ -13,11 +13,22 @@ export function useVoiceInput({ onResult, active }) {
   const [error, setError] = useState(null);
   const recognitionRef = useRef(null);
   const onResultRef = useRef(onResult);
+  const activeRef = useRef(active);
+  const restartTimeoutRef = useRef(null);
   onResultRef.current = onResult;
+  activeRef.current = active;
 
-  // Create a fresh recognition instance for each listen session
+  const stopListening = useCallback(() => {
+    clearTimeout(restartTimeoutRef.current);
+    if (recognitionRef.current) {
+      try { recognitionRef.current.abort(); } catch {}
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }, []);
+
   const startListening = useCallback(() => {
-    if (!SpeechRecognition || !active) return;
+    if (!SpeechRecognition || !activeRef.current) return;
     // Abort any existing session
     if (recognitionRef.current) {
       try { recognitionRef.current.abort(); } catch {}
@@ -32,30 +43,34 @@ export function useVoiceInput({ onResult, active }) {
 
     recognition.onstart = () => {
       setIsListening(true);
-      setTranscript("");
       setError(null);
     };
 
     recognition.onresult = (event) => {
       // Try each alternative — first one that parses to a valid number wins
+      let matched = false;
       for (let i = 0; i < event.results[0].length; i++) {
         const text = event.results[0][i].transcript.trim();
         const num = wordsToNumber(text);
         if (!isNaN(num)) {
           setTranscript(text);
           onResultRef.current(num);
-          return;
+          matched = true;
+          break;
         }
       }
-      // None parsed — show what we heard
-      const heard = event.results[0][0].transcript.trim();
-      setTranscript(heard);
-      setError("didn't catch a number");
+      if (!matched) {
+        // None parsed — show what we heard
+        const heard = event.results[0][0].transcript.trim();
+        setTranscript(heard);
+        setError("didn't catch a number");
+      }
     };
 
     recognition.onerror = (event) => {
       if (event.error === "no-speech") {
-        setError("no speech detected");
+        // Silent — just restart
+        setError(null);
       } else if (event.error === "not-allowed") {
         setError("mic permission denied");
       } else if (event.error !== "aborted") {
@@ -66,6 +81,12 @@ export function useVoiceInput({ onResult, active }) {
 
     recognition.onend = () => {
       setIsListening(false);
+      // Auto-restart if still active
+      if (activeRef.current) {
+        restartTimeoutRef.current = setTimeout(() => {
+          if (activeRef.current) startListening();
+        }, 150);
+      }
     };
 
     try {
@@ -74,26 +95,28 @@ export function useVoiceInput({ onResult, active }) {
       setError("could not start mic");
       setIsListening(false);
     }
-  }, [active]);
-
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      try { recognitionRef.current.stop(); } catch {}
-    }
   }, []);
 
-  // Cleanup on unmount or deactivation
+  // Auto-start when active becomes true, stop when false
   useEffect(() => {
-    if (!active && recognitionRef.current) {
-      try { recognitionRef.current.abort(); } catch {}
-      setIsListening(false);
+    if (active) {
+      // Small delay to let the session screen render
+      const t = setTimeout(() => startListening(), 300);
+      return () => clearTimeout(t);
+    } else {
+      stopListening();
     }
+  }, [active, startListening, stopListening]);
+
+  // Cleanup on unmount
+  useEffect(() => {
     return () => {
+      clearTimeout(restartTimeoutRef.current);
       if (recognitionRef.current) {
         try { recognitionRef.current.abort(); } catch {}
       }
     };
-  }, [active]);
+  }, []);
 
   return { isListening, transcript, error, startListening, stopListening };
 }

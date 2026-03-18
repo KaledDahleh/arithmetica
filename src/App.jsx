@@ -216,20 +216,6 @@ export default function App() {
     active: voiceActive,
   });
 
-  // Push-to-talk: Space (desktop)
-  useEffect(() => {
-    if (!voiceActive) return;
-    const onKeyDown = (e) => {
-      if (e.code === "Space" && !e.repeat) { e.preventDefault(); startListening(); }
-    };
-    const onKeyUp = (e) => {
-      if (e.code === "Space") { e.preventDefault(); stopListening(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
-  }, [voiceActive, startListening, stopListening]);
-
   const toggleOp = op => setOps(prev => prev.includes(op) ? (prev.length > 1 ? prev.filter(o => o !== op) : prev) : [...prev, op]);
 
   const mm = String(Math.floor(timeLeft / 60)).padStart(2, "0");
@@ -397,20 +383,15 @@ export default function App() {
                 <span style={{ fontSize: 32, color: t.equalsColor, fontWeight: 300 }}>=</span>
                 <span style={{ fontSize: 44, fontWeight: 700, color: transcript && !voiceError ? t.inputText : t.labelText, fontFamily: "inherit", minWidth: 60, textAlign: "center" }}>{transcript && !voiceError ? transcript : "?"}</span>
               </div>
-              <button
-                onMouseDown={startListening} onMouseUp={stopListening} onMouseLeave={stopListening}
-                onTouchStart={(e) => { e.preventDefault(); startListening(); }} onTouchEnd={(e) => { e.preventDefault(); stopListening(); }}
-                className={isListening ? "micPulse" : ""}
-                style={{ width: 72, height: 72, borderRadius: "50%", border: `2px solid ${isListening ? "#4ade80" : t.rowBorder}`, background: isListening ? "rgba(74,222,128,0.12)" : t.rowBg, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}
-              >
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={isListening ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <div className={isListening ? "micPulse" : ""} style={{ width: 48, height: 48, borderRadius: "50%", border: `2px solid ${isListening ? "#4ade80" : t.rowBorder}`, background: isListening ? "rgba(74,222,128,0.12)" : t.rowBg, display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={isListening ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <rect x="9" y="1" width="6" height="11" rx="3" />
                   <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
                   <line x1="12" y1="19" x2="12" y2="23" />
                   <line x1="8" y1="23" x2="16" y2="23" />
                 </svg>
-              </button>
-              <span style={{ fontSize: 11, color: t.labelText }}>{isListening ? "listening..." : "hold space or press mic"}</span>
+              </div>
+              <span style={{ fontSize: 11, color: isListening ? "#4ade80" : t.labelText }}>{isListening ? "listening — speak your answer" : "starting mic..."}</span>
               {voiceError && <span style={{ fontSize: 11, color: "#f87171" }}>{voiceError}</span>}
             </div>
           )}
