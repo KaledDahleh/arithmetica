@@ -82,9 +82,7 @@ export function useVoiceInput({ onResult, active }) {
           }
         }
       }
-      // No number found yet — show latest interim text as feedback
-      const latest = event.results[event.results.length - 1][0].transcript.trim();
-      if (latest) setTranscript(latest);
+      // No number found yet — don't show raw English text, keep transcript clean
     };
 
     recognition.onerror = (event) => {
