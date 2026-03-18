@@ -204,6 +204,7 @@ export default function App() {
   // ── Voice input ──────────────────────────────────────────────────────────
   const currentRef = useRef(null);
   useEffect(() => { currentRef.current = current; }, [current]);
+  const voiceClearRef = useRef(() => {});
 
   const handleVoiceResult = useCallback((num) => {
     const c = currentRef.current;
@@ -214,15 +215,18 @@ export default function App() {
       histRef.current = newH; setHistory(newH); saveHistory(newH);
       const next = [...solvedRef.current, { ...c, ms }];
       solvedRef.current = next; setSolved(next);
+      // Clear old transcript immediately, then spawn next problem
+      voiceClearRef.current();
       setTimeout(() => { spawnNext(newH, c.key); }, 0);
     }
   }, [spawnNext]);
 
   const voiceActive = screen === "session" && inputMode === "voice";
-  const { isListening, transcript, error: voiceError, clearTranscript, startListening, stopListening } = useVoiceInput({
+  const { isListening, transcript, error: voiceError, clearTranscript, restart: restartVoice, startListening, stopListening } = useVoiceInput({
     onResult: handleVoiceResult,
     active: voiceActive,
   });
+  voiceClearRef.current = clearTranscript;
 
   // Audio meter — active during both mic check and voice session
   const micCheckActive = screen === "micCheck";

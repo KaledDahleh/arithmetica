@@ -15,6 +15,8 @@ export function useVoiceInput({ onResult, active }) {
   const onResultRef = useRef(onResult);
   const activeRef = useRef(active);
   const restartTimeoutRef = useRef(null);
+  // Track how many results we've already consumed so we don't re-process old answers
+  const processedCountRef = useRef(0);
   onResultRef.current = onResult;
   activeRef.current = active;
 
@@ -30,6 +32,17 @@ export function useVoiceInput({ onResult, active }) {
   const clearTranscript = useCallback(() => {
     setTranscript("");
     setError(null);
+    // Mark all existing results as consumed so they won't re-trigger
+    processedCountRef.current = Infinity;
+  }, []);
+
+  // Restart recognition to get a fresh results array (called after correct answer)
+  const restart = useCallback(() => {
+    if (recognitionRef.current) {
+      try { recognitionRef.current.abort(); } catch {}
+    }
+    // processedCount resets on new recognition instance (in onstart)
+    // Auto-restart happens via onend handler
   }, []);
 
   const startListening = useCallback(() => {
@@ -48,20 +61,28 @@ export function useVoiceInput({ onResult, active }) {
     recognition.onstart = () => {
       setIsListening(true);
       setError(null);
+      processedCountRef.current = 0;
     };
 
     recognition.onresult = (event) => {
-      for (let r = event.results.length - 1; r >= 0; r--) {
+      // Only look at results we haven't processed yet
+      const startIdx = processedCountRef.current;
+      if (startIdx >= event.results.length) return;
+
+      for (let r = event.results.length - 1; r >= startIdx; r--) {
         for (let a = 0; a < event.results[r].length; a++) {
           const text = event.results[r][a].transcript.trim();
           const num = wordsToNumber(text);
           if (!isNaN(num)) {
             setTranscript(String(num));
+            // Mark everything up to and including this result as processed
+            processedCountRef.current = event.results.length;
             onResultRef.current(num);
             return;
           }
         }
       }
+      // No number found yet — show latest interim text as feedback
       const latest = event.results[event.results.length - 1][0].transcript.trim();
       if (latest) setTranscript(latest);
     };
@@ -112,5 +133,5 @@ export function useVoiceInput({ onResult, active }) {
     };
   }, []);
 
-  return { isListening, transcript, error, clearTranscript, startListening, stopListening };
+  return { isListening, transcript, error, clearTranscript, restart, startListening, stopListening };
 }
