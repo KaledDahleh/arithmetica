@@ -36,34 +36,35 @@ export function useVoiceInput({ onResult, active }) {
 
     const recognition = new SpeechRecognition();
     recognition.lang = "en-US";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 3;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
     recognition.continuous = false;
     recognitionRef.current = recognition;
+    let firedRef = false; // prevent double-firing on interim + final
 
     recognition.onstart = () => {
       setIsListening(true);
       setError(null);
+      firedRef = false;
     };
 
     recognition.onresult = (event) => {
-      // Try each alternative — first one that parses to a valid number wins
-      let matched = false;
-      for (let i = 0; i < event.results[0].length; i++) {
-        const text = event.results[0][i].transcript.trim();
+      if (firedRef) return;
+
+      // Walk all results (interim and final), newest first
+      for (let r = event.results.length - 1; r >= 0; r--) {
+        const text = event.results[r][0].transcript.trim();
         const num = wordsToNumber(text);
         if (!isNaN(num)) {
+          firedRef = true;
           setTranscript(text);
           onResultRef.current(num);
-          matched = true;
-          break;
+          // Stop listening immediately — answer found
+          try { recognition.abort(); } catch {}
+          return;
         }
-      }
-      if (!matched) {
-        // None parsed — show what we heard
-        const heard = event.results[0][0].transcript.trim();
-        setTranscript(heard);
-        setError("didn't catch a number");
+        // Show interim text as feedback even if not a number yet
+        if (!event.results[r].isFinal) setTranscript(text);
       }
     };
 
