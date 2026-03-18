@@ -89,9 +89,7 @@ export function useVoiceInput({ onResult, active }) {
       setIsListening(false);
       // Auto-restart if still active
       if (activeRef.current) {
-        restartTimeoutRef.current = setTimeout(() => {
-          if (activeRef.current) startListening();
-        }, 150);
+        startListening();
       }
     };
 
