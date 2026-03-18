@@ -14,6 +14,7 @@ import ImproveTab from './components/ImproveTab.jsx';
 import Leaderboard from './components/Leaderboard.jsx';
 import { PillToggle, DigitPicker, OpRow, SegmentedControl } from './components/UI.jsx';
 import { useVoiceInput, isVoiceSupported } from './lib/useVoiceInput.js';
+import { useAudioMeter } from './lib/useAudioMeter.js';
 
 const DURATION_OPTIONS = [
   { label: "30s", value: 30 }, { label: "1 min", value: 60 },
@@ -162,6 +163,13 @@ export default function App() {
   }, [ops, trainingMode, spawnNext, duration]);
 
   const startImproveDrill = useCallback((weakSpots) => {
+    if (inputMode === "voice") {
+      micCheckPendingRef.current = "improve";
+      micCheckWeakSpotsRef.current = weakSpots;
+      micCheckPassedRef.current = false;
+      setScreen("micCheck");
+      return;
+    }
     weakSpotsRef.current = weakSpots;
     modeRef.current = "improve";
     clearInterval(timerRef.current);
@@ -171,7 +179,7 @@ export default function App() {
     spawnNext(histRef.current, null);
     setScreen("session");
     setTimeout(() => inputRef.current?.focus(), 50);
-  }, [spawnNext]);
+  }, [spawnNext, inputMode]);
 
   useEffect(() => {
     if (screen !== "session") return;
@@ -211,10 +219,47 @@ export default function App() {
   }, [spawnNext]);
 
   const voiceActive = screen === "session" && inputMode === "voice";
-  const { isListening, transcript, error: voiceError, volume, clearTranscript, startListening, stopListening } = useVoiceInput({
+  const { isListening, transcript, error: voiceError, clearTranscript, startListening, stopListening } = useVoiceInput({
     onResult: handleVoiceResult,
     active: voiceActive,
   });
+
+  // Audio meter — active during both mic check and voice session
+  const micCheckActive = screen === "micCheck";
+  const volume = useAudioMeter(micCheckActive || voiceActive);
+  const micCheckPassedRef = useRef(false);
+
+  // When volume crosses threshold during mic check, auto-start session
+  useEffect(() => {
+    if (screen === "micCheck" && volume > 0.3 && !micCheckPassedRef.current) {
+      micCheckPassedRef.current = true;
+      // Brief delay so user sees the bar go green before transitioning
+      setTimeout(() => {
+        if (micCheckPendingRef.current === "improve") {
+          // stored weakSpots in ref
+          const ws = micCheckWeakSpotsRef.current;
+          weakSpotsRef.current = ws;
+          modeRef.current = "improve";
+          clearInterval(timerRef.current);
+          setSolved([]); solvedRef.current = [];
+          setTimeLeft(60);
+          durationRef.current = 60;
+          spawnNext(histRef.current, null);
+          setScreen("session");
+        } else {
+          clearInterval(timerRef.current);
+          setSolved([]); solvedRef.current = [];
+          setTimeLeft(duration);
+          spawnNext(histRef.current, null);
+          setScreen("session");
+          setTimeout(() => inputRef.current?.focus(), 50);
+        }
+      }, 400);
+    }
+  }, [screen, volume, duration, spawnNext]);
+
+  const micCheckPendingRef = useRef("train"); // "train" or "improve"
+  const micCheckWeakSpotsRef = useRef([]);
 
   // Clear transcript when a new problem spawns
   const prevCurrentKey = useRef(null);
@@ -316,7 +361,16 @@ export default function App() {
                 </div>
                 <p style={{ margin: 0, fontSize: 10, color: t.labelText }}>+/− share digit settings · ×/÷ share digit settings</p>
               </div>
-              <button className="actionBtn" onClick={() => { modeRef.current = "train"; startSession(); }}
+              <button className="actionBtn" onClick={() => {
+                  modeRef.current = "train";
+                  if (inputMode === "voice") {
+                    micCheckPendingRef.current = "train";
+                    micCheckPassedRef.current = false;
+                    setScreen("micCheck");
+                  } else {
+                    startSession();
+                  }
+                }}
                 style={{ padding: "13px 22px", background: t.startBtnBg, color: t.startBtnText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
                 start →
               </button>
@@ -358,6 +412,34 @@ export default function App() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── MIC CHECK ── */}
+      {screen === "micCheck" && (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 24, width: "100%", maxWidth: 460 }} className="fadeIn">
+          <div style={{ fontSize: 20, fontWeight: 700, color: t.text }}>mic check</div>
+          <p style={{ fontSize: 13, color: t.subText, textAlign: "center", margin: 0, lineHeight: 1.6 }}>
+            Say something to make sure your mic is working.<br />The session will start automatically.
+          </p>
+          {/* Large volume meter */}
+          <div style={{ width: "100%", maxWidth: 300, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke={volume > 0.3 ? "#4ade80" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="9" y="1" width="6" height="11" rx="3" />
+              <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+              <line x1="12" y1="19" x2="12" y2="23" />
+              <line x1="8" y1="23" x2="16" y2="23" />
+            </svg>
+            <div style={{ width: "100%", height: 12, background: t.segBg, borderRadius: 6, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: `${Math.round(volume * 100)}%`, background: volume > 0.6 ? "#4ade80" : volume > 0.3 ? "#facc15" : t.subText, borderRadius: 6, transition: "width 0.08s linear, background 0.2s" }} />
+            </div>
+            <span style={{ fontSize: 12, color: volume > 0.3 ? "#4ade80" : t.labelText, fontWeight: volume > 0.3 ? 700 : 400, transition: "color 0.2s" }}>
+              {volume > 0.3 ? "mic detected — starting..." : "waiting for voice..."}
+            </span>
+          </div>
+          <button onClick={() => setScreen("home")} className="actionBtn" style={{ background: "none", border: `1px solid ${t.rowBorder}`, cursor: "pointer", fontFamily: "inherit", fontSize: 12, color: t.subText, padding: "6px 16px", borderRadius: 6, marginTop: 8 }}>
+            ← back
+          </button>
         </div>
       )}
 
