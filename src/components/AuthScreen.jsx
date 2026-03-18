@@ -51,7 +51,7 @@ export default function AuthScreen({ t, onAuth }) {
         <span style={{ fontSize: 12, color: t.subText }}>{isLogin ? "no account?" : "already have one?"}</span>
         <button onClick={() => { setIsLogin(l => !l); setError(null); }} style={{ background: "none", border: "none", color: t.checkBorder, fontFamily: "inherit", fontSize: 12, fontWeight: 700, cursor: "pointer", padding: 0 }}>{isLogin ? "sign up" : "log in"}</button>
       </div>
-      <button onClick={onAuth} style={{ background: "none", border: `1px solid ${t.rowBorder}`, color: t.subText, fontFamily: "inherit", fontSize: 14, fontWeight: 600, cursor: "pointer", padding: "12px 20px", borderRadius: 6, width: "100%" }}>continue without account →</button>
+      <button onClick={onAuth} style={{ background: "none", border: "none", color: t.labelText, fontFamily: "inherit", fontSize: 11, cursor: "pointer", padding: 0 }}>continue without account →</button>
     </div>
   );
 }
