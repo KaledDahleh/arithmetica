@@ -150,27 +150,37 @@ export default function App() {
     setScreen("results");
   }, []);
 
-  const startSession = useCallback(() => {
-    if (trainingMode === "train" && !ops.length) return;
+  const launchSession = useCallback(() => {
     clearInterval(timerRef.current);
     setSolved([]); solvedRef.current = [];
-    setTimeLeft(duration);
-    spawnNext(histRef.current, null);
-    setScreen("session");
-    setTimeout(() => inputRef.current?.focus(), 50);
-  }, [ops, trainingMode, spawnNext, duration]);
-
-  const startImproveDrill = useCallback((weakSpots) => {
-    weakSpotsRef.current = weakSpots;
-    modeRef.current = "improve";
-    clearInterval(timerRef.current);
-    setSolved([]); solvedRef.current = [];
-    setTimeLeft(60);
-    durationRef.current = 60;
+    setTimeLeft(durationRef.current);
     spawnNext(histRef.current, null);
     setScreen("session");
     setTimeout(() => inputRef.current?.focus(), 50);
   }, [spawnNext]);
+
+  const startSession = useCallback(() => {
+    if (trainingMode === "train" && !ops.length) return;
+    durationRef.current = duration;
+    if (inputModeRef.current === "voice") {
+      setMicReady(false);
+      setScreen("micCheck");
+      return;
+    }
+    launchSession();
+  }, [ops, trainingMode, duration, launchSession]);
+
+  const startImproveDrill = useCallback((weakSpots) => {
+    weakSpotsRef.current = weakSpots;
+    modeRef.current = "improve";
+    durationRef.current = 60;
+    if (inputModeRef.current === "voice") {
+      setMicReady(false);
+      setScreen("micCheck");
+      return;
+    }
+    launchSession();
+  }, [launchSession]);
 
   useEffect(() => {
     if (screen !== "session") return;
@@ -211,6 +221,8 @@ export default function App() {
     return true;
   }, [spawnNext]);
 
+  const [micReady, setMicReady] = useState(false);
+
   const voiceActive = screen === "session" && inputMode === "voice";
   const { isListening, transcript, error: voiceError, clearTranscript, startListening, stopListening } = useVoiceInput({
     onResult: handleVoiceResult,
@@ -218,8 +230,15 @@ export default function App() {
   });
   voiceClearRef.current = clearTranscript;
 
-  // Volume meter
-  const volume = useAudioMeter(voiceActive);
+  // Volume meter — also active during mic check
+  const volume = useAudioMeter(voiceActive || screen === "micCheck");
+
+  // Unlock start button once mic volume exceeds threshold
+  useEffect(() => {
+    if (screen === "micCheck" && volume > 0.15) {
+      setMicReady(true);
+    }
+  }, [screen, volume]);
 
   // Clear transcript when a new problem spawns
   const prevCurrentKey = useRef(null);
@@ -363,6 +382,41 @@ export default function App() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── MIC CHECK ── */}
+      {screen === "micCheck" && (
+        <div style={{ ...card, alignItems: "center", gap: 32 }} className="fadeIn">
+          <div style={{ fontSize: 20, fontWeight: 700, color: t.logoText }}>mic check</div>
+          <p style={{ margin: 0, fontSize: 13, color: t.subText, textAlign: "center" }}>say something to make sure your mic is working</p>
+
+          {/* Volume meter */}
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, width: "100%" }}>
+            <div className={!micReady ? "micPulse" : ""} style={{ width: 64, height: 64, borderRadius: "50%", background: micReady ? "#4ade80" : t.segBg, display: "flex", alignItems: "center", justifyContent: "center", transition: "background 0.3s" }}>
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={micReady ? "#fff" : t.subText} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="9" y="1" width="6" height="11" rx="3" />
+                <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+                <line x1="12" y1="19" x2="12" y2="23" />
+                <line x1="8" y1="23" x2="16" y2="23" />
+              </svg>
+            </div>
+            <div style={{ width: "100%", maxWidth: 260, height: 8, background: t.segBg, borderRadius: 4, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: `${Math.round(volume * 100)}%`, background: volume > 0.6 ? "#4ade80" : volume > 0.25 ? "#facc15" : t.subText, borderRadius: 4, transition: "width 0.08s linear" }} />
+            </div>
+            <span style={{ fontSize: 11, color: micReady ? "#4ade80" : t.labelText }}>{micReady ? "mic is working" : "waiting for mic..."}</span>
+          </div>
+
+          <div style={{ display: "flex", gap: 12, width: "100%" }}>
+            <button className="actionBtn" onClick={() => setScreen("home")}
+              style={{ flex: 1, padding: "13px 22px", background: "none", border: `1px solid ${t.rowBorder}`, color: t.subText, borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>
+              ← back
+            </button>
+            <button className="actionBtn" onClick={launchSession} disabled={!micReady}
+              style={{ flex: 1, padding: "13px 22px", background: micReady ? t.startBtnBg : t.segBg, color: micReady ? t.startBtnText : t.labelText, border: "none", borderRadius: 5, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: micReady ? "pointer" : "not-allowed", transition: "background 0.3s, color 0.3s" }}>
+              {micReady ? "start →" : "waiting for mic..."}
+            </button>
+          </div>
         </div>
       )}
 
